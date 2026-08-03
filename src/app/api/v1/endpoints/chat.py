@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import AsyncIterator
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
+
+from app.api.deps import get_current_user
+from app.core.exceptions import ServiceError
+from app.core.responses import success_response
+from app.db.models import User
+from app.schemas.chat import (
+    ConversationDetail,
+    ConversationResponse,
+    MessageResponse,
+    SendMessageRequest,
+)
+from app.schemas.response import APIResponse
+from app.services.conversations import (
+    add_message,
+    create_conversation,
+    get_conversation_for_user,
+    get_messages,
+    list_conversations_for_user,
+)
+from app.services.rag import stream_chat_response
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+@router.post(
+    "/conversations",
+    response_model=APIResponse[ConversationResponse],
+    summary="Create a new conversation",
+)
+async def create_new_conversation(
+    user: User = Depends(get_current_user),
+) -> APIResponse[ConversationResponse]:
+    conversation = await create_conversation(user.id)
+    return success_response(
+        data=ConversationResponse.model_validate(conversation), message="Conversation created"
+    )
+
+
+@router.get(
+    "/conversations",
+    response_model=APIResponse[list[ConversationResponse]],
+    summary="List the current user's conversations",
+)
+async def list_conversations(
+    user: User = Depends(get_current_user),
+) -> APIResponse[list[ConversationResponse]]:
+    conversations = await list_conversations_for_user(user.id)
+    return success_response(
+        data=[ConversationResponse.model_validate(c) for c in conversations],
+        message="Conversations retrieved",
+    )
+
+
+@router.get(
+    "/conversations/{conversation_id}",
+    response_model=APIResponse[ConversationDetail],
+    summary="Get a conversation and its messages",
+)
+async def get_conversation(
+    conversation_id: str, user: User = Depends(get_current_user)
+) -> APIResponse[ConversationDetail]:
+    conversation = await get_conversation_for_user(conversation_id, user.id)
+    if conversation is None:
+        raise ServiceError("Conversation not found", status_code=404)
+
+    messages = await get_messages(conversation_id)
+    detail = ConversationDetail(
+        id=conversation.id,
+        title=conversation.title,
+        created_at=conversation.created_at,
+        updated_at=conversation.updated_at,
+        messages=[MessageResponse.model_validate(message) for message in messages],
+    )
+    return success_response(data=detail, message="Conversation retrieved")
+
+
+@router.post(
+    "/conversations/{conversation_id}/messages",
+    summary="Send a message and stream a RAG-generated response (SSE)",
+)
+async def send_message(
+    conversation_id: str,
+    payload: SendMessageRequest,
+    user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    conversation = await get_conversation_for_user(conversation_id, user.id)
+    if conversation is None:
+        raise ServiceError("Conversation not found", status_code=404)
+
+    history = await get_messages(conversation_id)
+    await add_message(conversation_id, "user", payload.content)
+
+    async def event_stream() -> AsyncIterator[str]:
+        collected = ""
+        try:
+            async for chunk in stream_chat_response(user.id, payload.content, history):
+                collected += chunk
+                yield f"data: {json.dumps(chunk)}\n\n"
+        except Exception:
+            logger.exception("Failed to generate response for conversation %s", conversation_id)
+        finally:
+            if collected:
+                await add_message(conversation_id, "assistant", collected)
+            yield "data: [DONE]\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")

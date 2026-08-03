@@ -10,6 +10,7 @@ RagNest is a multi-tenant platform for ingesting documents, generating embedding
 - Health endpoint for readiness checks
 - JWT authentication with per-user document scoping
 - PDF ingestion pipeline: presigned S3 uploads, S3-event-driven SQS processing, local embeddings via Ollama, vector storage in Weaviate
+- Chat with retrieval-augmented generation, streamed over SSE, with a pluggable LLM provider (Ollama today)
 - Postgres persistence with Alembic migrations
 - Test scaffold with `pytest`
 - Code quality tooling with `ruff` and `mypy`
@@ -167,6 +168,42 @@ A `Document` moves through `pending -> processing -> completed`, or `rejected` (
 
 - No dead-letter queue — a failed processing job is marked `failed` and its SQS message is deleted (not retried).
 - PDF validation is two-layered: the presigned upload restricts `Content-Type`/size at the S3 level, but the worker independently checks the real file bytes (`%PDF-` header) before processing, since the backend never sees the bytes before they land in S3.
+
+## Chat / RAG
+
+Once a document has finished processing (`status: completed`), you can chat with it. Every query is scoped to the caller's own documents.
+
+```bash
+# 1. Create a conversation
+curl -s -X POST http://localhost:8000/api/v1/conversations \
+  -H "Authorization: Bearer <access_token>"
+# -> { "data": { "id": "<conversation_id>", ... } }
+
+# 2. Send a message - streams back as Server-Sent Events
+curl -s -N -X POST http://localhost:8000/api/v1/conversations/<conversation_id>/messages \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <access_token>" \
+  -d '{"content": "What does my document say about X?"}'
+# -> data: "partial "
+#    data: "response "
+#    data: "text..."
+#    data: [DONE]
+
+# 3. Fetch the full conversation (persisted user + assistant messages)
+curl -s http://localhost:8000/api/v1/conversations/<conversation_id> \
+  -H "Authorization: Bearer <access_token>"
+```
+
+Each SSE `data:` line is a JSON-encoded string chunk (not raw text — this correctly handles chunks containing newlines); the stream ends with a literal `data: [DONE]`.
+
+### How it works
+
+```
+query --embed (Ollama)--> vector --search Weaviate (scoped to user_id, top-K)--> retrieved chunks
+retrieved chunks + conversation history + query --> LLMProvider.stream_generate() --> streamed answer
+```
+
+Response generation goes through an abstract `LLMProvider` (`src/app/services/llm/`) rather than calling Ollama directly, so a different backend can be added later without touching `services/rag.py` or the chat endpoint — implement a new provider class plus one new branch in `get_llm_provider()` (`src/app/services/llm/__init__.py`).
 
 ## Database (Postgres + Alembic)
 

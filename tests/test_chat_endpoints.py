@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+pytestmark = pytest.mark.usefixtures("test_db")
+
+
+def _register_and_login(client: TestClient, email: str, password: str = "supersecret1") -> str:
+    client.post("/api/v1/auth/register", json={"email": email, "password": password})
+    login_response = client.post(
+        "/api/v1/auth/login", data={"username": email, "password": password}
+    )
+    return login_response.json()["access_token"]  # type: ignore[no-any-return]
+
+
+def test_create_list_and_get_conversation() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "chatuser@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_response = client.post("/api/v1/conversations", headers=headers)
+    assert create_response.status_code == 200
+    conversation_id = create_response.json()["data"]["id"]
+
+    list_response = client.get("/api/v1/conversations", headers=headers)
+    assert list_response.status_code == 200
+    assert len(list_response.json()["data"]) == 1
+
+    detail_response = client.get(f"/api/v1/conversations/{conversation_id}", headers=headers)
+    assert detail_response.status_code == 200
+    assert detail_response.json()["data"]["messages"] == []
+
+
+def test_get_conversation_owned_by_another_user_returns_404() -> None:
+    client = TestClient(app)
+    token_a = _register_and_login(client, "user-a@example.com")
+    token_b = _register_and_login(client, "user-b@example.com")
+
+    create_response = client.post(
+        "/api/v1/conversations", headers={"Authorization": f"Bearer {token_a}"}
+    )
+    conversation_id = create_response.json()["data"]["id"]
+
+    response = client.get(
+        f"/api/v1/conversations/{conversation_id}",
+        headers={"Authorization": f"Bearer {token_b}"},
+    )
+    assert response.status_code == 404
+
+
+def test_send_message_streams_response_and_persists_assistant_message() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "streamuser@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    conversation_id = client.post("/api/v1/conversations", headers=headers).json()["data"]["id"]
+
+    async def fake_stream_chat_response(
+        user_id: str, query: str, history: list[object]
+    ) -> AsyncIterator[str]:
+        yield "Hello "
+        yield "world"
+
+    with patch(
+        "app.api.v1.endpoints.chat.stream_chat_response",
+        fake_stream_chat_response,
+    ):
+        response = client.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            json={"content": "Hi there"},
+            headers=headers,
+        )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert 'data: "Hello "' in response.text
+    assert 'data: "world"' in response.text
+    assert "data: [DONE]" in response.text
+
+    detail = client.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()["data"]
+    assert len(detail["messages"]) == 2
+    assert detail["messages"][0]["role"] == "user"
+    assert detail["messages"][0]["content"] == "Hi there"
+    assert detail["messages"][1]["role"] == "assistant"
+    assert detail["messages"][1]["content"] == "Hello world"

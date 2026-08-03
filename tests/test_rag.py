@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from app.db.models import Message
+from app.services.rag import stream_chat_response
+
+
+async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -> None:
+    fake_embeddings = MagicMock()
+    fake_embeddings.embed = AsyncMock(return_value=[0.1, 0.2])
+
+    fake_vector_store = MagicMock()
+    fake_vector_store.search = AsyncMock(
+        return_value=[{"filename": "resume.pdf", "text": "Karan has 5 years of Python experience"}]
+    )
+
+    async def fake_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+        assert messages[0]["role"] == "system"
+        assert "resume.pdf" in messages[0]["content"]
+        assert messages[-1] == {"role": "user", "content": "What experience does Karan have?"}
+        yield "Karan "
+        yield "has Python experience."
+
+    fake_llm = MagicMock()
+    fake_llm.stream_generate = fake_stream
+
+    history = [
+        Message(id="m1", conversation_id="c1", role="user", content="hi", created_at=None)
+    ]
+
+    with (
+        patch("app.services.rag.get_embeddings", return_value=fake_embeddings),
+        patch("app.services.rag.get_vector_store", return_value=fake_vector_store),
+        patch("app.services.rag.get_llm_provider", return_value=fake_llm),
+    ):
+        chunks = [
+            chunk
+            async for chunk in stream_chat_response(
+                "user-1", "What experience does Karan have?", history
+            )
+        ]
+
+    assert chunks == ["Karan ", "has Python experience."]
+    fake_embeddings.embed.assert_awaited_once_with("What experience does Karan have?")
+    fake_vector_store.search.assert_awaited_once_with("user-1", [0.1, 0.2], 5)

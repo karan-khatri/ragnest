@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 
 import weaviate
 from weaviate.classes.config import Configure, DataType, Property
+from weaviate.classes.query import Filter
 
 from app.core.config import get_settings
 
@@ -67,6 +68,21 @@ class WeaviateStore:
                     )
 
         await asyncio.to_thread(_upsert)
+
+    async def search(
+        self, user_id: str, query_vector: list[float], top_k: int
+    ) -> list[dict[str, object]]:
+        def _search() -> list[dict[str, object]]:
+            collection = self._client.collections.get(self._collection_name)
+            response = collection.query.near_vector(
+                near_vector=query_vector,
+                limit=top_k,
+                filters=Filter.by_property("user_id").equal(user_id),
+                return_properties=["document_id", "text", "filename", "chunk_index"],
+            )
+            return [obj.properties for obj in response.objects]
+
+        return await asyncio.to_thread(_search)
 
     def close(self) -> None:
         self._client.close()
