@@ -6,10 +6,11 @@ from app.db.models import Document
 from app.db.session import async_session_factory
 
 
-async def create_document(original_filename: str) -> Document:
+async def create_document(original_filename: str, user_id: str) -> Document:
     document_id = str(uuid.uuid4())
     document = Document(
         id=document_id,
+        user_id=user_id,
         s3_key=f"uploads/{document_id}/{original_filename}",
         original_filename=original_filename,
         status="pending",
@@ -24,6 +25,13 @@ async def create_document(original_filename: str) -> Document:
 async def get_document(document_id: str) -> Document | None:
     async with async_session_factory() as session:
         return await session.get(Document, document_id)
+
+
+async def get_document_for_user(document_id: str, user_id: str) -> Document | None:
+    document = await get_document(document_id)
+    if document is None or document.user_id != user_id:
+        return None
+    return document
 
 
 async def update_status(

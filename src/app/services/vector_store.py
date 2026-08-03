@@ -36,6 +36,7 @@ class WeaviateStore:
                 vector_config=Configure.Vectors.self_provided(),
                 properties=[
                     Property(name="document_id", data_type=DataType.TEXT),
+                    Property(name="user_id", data_type=DataType.TEXT),
                     Property(name="chunk_index", data_type=DataType.INT),
                     Property(name="text", data_type=DataType.TEXT),
                     Property(name="filename", data_type=DataType.TEXT),
@@ -45,6 +46,7 @@ class WeaviateStore:
     async def upsert_chunks(
         self,
         document_id: str,
+        user_id: str,
         filename: str,
         chunks: list[str],
         vectors: list[list[float]],
@@ -56,6 +58,7 @@ class WeaviateStore:
                     batch.add_object(
                         properties={
                             "document_id": document_id,
+                            "user_id": user_id,
                             "chunk_index": index,
                             "text": chunk,
                             "filename": filename,

@@ -9,10 +9,13 @@ PDF_HEADER = b"%PDF-1.4\n%%EOF"
 NOT_A_PDF = b"not a pdf at all"
 
 
-def _fake_document(document_id: str, filename: str = "sample.pdf") -> MagicMock:
+def _fake_document(
+    document_id: str, filename: str = "sample.pdf", user_id: str = "owner-1"
+) -> MagicMock:
     document = MagicMock()
     document.id = document_id
     document.original_filename = filename
+    document.user_id = user_id
     return document
 
 
@@ -55,7 +58,11 @@ async def test_process_record_valid_pdf_completes_and_upserts() -> None:
         await worker._process_record(_s3_event_record(key))
 
     fake_vector_store.upsert_chunks.assert_awaited_once_with(
-        document_id, "sample.pdf", ["hello world, this is pdf text"], [[0.1, 0.2, 0.3]]
+        document_id,
+        "owner-1",
+        "sample.pdf",
+        ["hello world, this is pdf text"],
+        [[0.1, 0.2, 0.3]],
     )
     fake_update_status.assert_any_await(document_id, "processing")
     last_call = fake_update_status.await_args_list[-1]

@@ -110,7 +110,7 @@ class PDFIngestionWorker:
             vectors = [await embeddings_client.embed(chunk) for chunk in chunks]
 
             await get_vector_store().upsert_chunks(
-                document_id, document.original_filename, chunks, vectors
+                document_id, document.user_id, document.original_filename, chunks, vectors
             )
             await update_status(document_id, "completed", chunk_count=len(chunks))
             logger.info("Completed processing document %s (%d chunks)", document_id, len(chunks))
