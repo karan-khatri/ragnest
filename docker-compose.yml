@@ -1,6 +1,17 @@
 name: ragnest
 
 services:
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=ragnest
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
   localstack:
     image: localstack/localstack:3
     ports:
@@ -26,5 +37,6 @@ services:
       - weaviate_data:/var/lib/weaviate
 
 volumes:
+  postgres_data:
   localstack_data:
   weaviate_data:

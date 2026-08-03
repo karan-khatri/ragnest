@@ -8,9 +8,7 @@ from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
-from app.db.base import Base
-from app.db.models import Document  # noqa: F401 - required for metadata.create_all
-from app.db.session import engine
+from app.db.migrations import run_migrations
 from app.services.sqs import get_queue
 from app.services.storage import get_storage
 from app.services.vector_store import get_vector_store
@@ -20,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 
 async def _bootstrap_infra() -> None:
+    await asyncio.to_thread(run_migrations)
+
     storage = get_storage()
     queue = get_queue()
     vector_store = get_vector_store()
@@ -30,9 +30,6 @@ async def _bootstrap_infra() -> None:
     await asyncio.to_thread(storage.put_bucket_notification, queue.queue_arn())
     await asyncio.to_thread(vector_store.ensure_schema)
 
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -42,8 +39,9 @@ async def lifespan(app: FastAPI):
         await _bootstrap_infra()
     except Exception:
         logger.exception(
-            "Could not fully initialize infrastructure (S3/SQS at %s, Weaviate at %s) - "
-            "is `docker compose up` running? Uploads/processing will fail until it is reachable.",
+            "Could not fully initialize infrastructure (Postgres, S3/SQS at %s, Weaviate at %s) "
+            "- is `docker compose up` running? The app may not function correctly until it is "
+            "reachable.",
             settings.aws_endpoint_url,
             settings.weaviate_url,
         )

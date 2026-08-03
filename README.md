@@ -1,0 +1,189 @@
+# RagNest
+
+RagNest is a multi-tenant platform for ingesting documents, generating embeddings, and powering retrieval-augmented search over them.
+
+## What is included
+
+- Application factory pattern
+- Central settings management with `pydantic-settings`
+- Versioned API router structure
+- Health endpoint for readiness checks
+- JWT authentication with per-user document scoping
+- PDF ingestion pipeline: presigned S3 uploads, S3-event-driven SQS processing, local embeddings via Ollama, vector storage in Weaviate
+- Postgres persistence with Alembic migrations
+- Test scaffold with `pytest`
+- Code quality tooling with `ruff` and `mypy`
+
+## Project layout
+
+```text
+src/
+  app/
+    api/
+      v1/
+    core/
+    db/
+    schemas/
+    services/
+    main.py
+tests/
+```
+
+## Local setup
+
+1. Create and activate a virtual environment.
+2. Install dependencies:
+
+```bash
+pip install -e .[dev]
+```
+
+If you delete `.venv`, create it again and rerun the install command above.
+
+### Dependency workflow
+
+- Add a new runtime dependency: add it under `[project.dependencies]` in `pyproject.toml`, then rerun `pip install -e .[dev]`.
+- Add a new dev dependency: add it under `[project.optional-dependencies].dev`, then rerun `pip install -e .[dev]`.
+- Remove a dependency: delete it from `pyproject.toml`, then rerun `pip install -e .[dev]`.
+
+### Run and build
+
+3. Run the service:
+
+```bash
+uvicorn app.main:app --reload --app-dir src
+```
+
+To run without reload in a more production-like mode:
+
+```bash
+uvicorn app.main:app --app-dir src
+```
+
+To build the package distribution:
+
+```bash
+python -m build
+```
+
+To install the built package and run it later, use the same `uvicorn` command above after installation.
+
+4. Run tests:
+
+```bash
+pytest
+```
+
+### VS Code testing
+
+This project is set up for pytest discovery in VS Code via `.vscode/settings.json`.
+Open the Testing panel, and VS Code should discover tests from the `tests/` folder automatically.
+
+## Authentication
+
+Requests to `/pdfs/*` require a bearer token.
+
+```bash
+# 1. Register
+curl -s -X POST http://localhost:8000/api/v1/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email": "you@example.com", "password": "supersecret1"}'
+
+# 2. Log in - form-encoded (username/password), not JSON, so Swagger UI's
+#    "Authorize" button works out of the box (OAuth2 password flow)
+curl -s -X POST http://localhost:8000/api/v1/auth/login \
+  -d "username=you@example.com&password=supersecret1"
+# -> { "access_token": "...", "refresh_token": "...", "token_type": "bearer" }
+```
+
+Use the returned `access_token` as `Authorization: Bearer <token>` on subsequent requests. `/auth/refresh` exchanges a refresh token for a new access token; `/auth/me` returns the current user.
+
+## PDF ingestion + embeddings pipeline
+
+Users upload PDFs (one at a time or in bulk), and the backend extracts text, chunks it, generates embeddings, and stores them for retrieval.
+
+```
+client --POST /api/v1/pdfs/presign--> backend (creates a Document row, status=pending)
+       <--presigned upload url/fields--
+client --PUT (direct)--> S3/LocalStack
+S3 --ObjectCreated event--> SQS queue
+PDFIngestionWorker (background task, long-polls SQS)
+  -> validate real PDF magic bytes (rejects/deletes anything else)
+  -> extract text -> chunk -> embed each chunk (Ollama, mxbai-embed-large)
+  -> upsert vectors+metadata into Weaviate
+  -> mark Document "completed" (or "failed")
+client --GET /api/v1/pdfs/{document_id}--> status
+```
+
+### 1. Start infrastructure
+
+```bash
+docker compose up -d
+```
+
+This starts:
+- **LocalStack** (`http://localhost:4566`) — emulates S3 (bucket storage) and SQS (the event queue). On app startup, the bucket, queue, and the S3→SQS event notification wiring are all created automatically if missing (a warning is logged, and the app still starts, if LocalStack isn't reachable).
+- **Weaviate** (`http://localhost:8080`, gRPC on `50051`) — the vector store, configured with no built-in vectorizer (`DEFAULT_VECTORIZER_MODULE=none`) since the worker supplies vectors itself.
+
+You also need a local [Ollama](https://ollama.com/) server running with the embedding model pulled:
+
+```bash
+ollama pull mxbai-embed-large
+```
+
+### 2. Configure
+
+See `.env.example` for all settings (S3/SQS, Weaviate, Ollama, chunking, max upload size). Defaults match the `docker compose up` setup above.
+
+### 3. Upload a PDF
+
+```bash
+# 1. Request a presigned upload URL (works for one filename or many, in a single call)
+#    <access_token> is from POST /auth/login above
+curl -s -X POST http://localhost:8000/api/v1/pdfs/presign \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <access_token>" \
+  -d '{"file_names": ["report.pdf"]}'
+# -> { "data": [{ "document_id": "...", "upload_url": "...", "upload_fields": {...} }] }
+
+# 2. Upload the file directly to S3/LocalStack using the returned url + fields
+#    (every key in upload_fields becomes a form field; "file" must be last)
+curl -s -X POST "<upload_url>" \
+  -F "Content-Type=application/pdf" \
+  -F "key=<key from upload_fields>" \
+  -F "AWSAccessKeyId=<AWSAccessKeyId from upload_fields>" \
+  -F "policy=<policy from upload_fields>" \
+  -F "signature=<signature from upload_fields>" \
+  -F "file=@report.pdf"
+
+# 3. Poll status until processing finishes
+curl -s http://localhost:8000/api/v1/pdfs/<document_id> \
+  -H "Authorization: Bearer <access_token>"
+```
+
+A `Document` moves through `pending -> processing -> completed`, or `rejected` (not a real PDF) / `failed` (an error occurred during extraction/embedding/storage) with an `error_message`.
+
+### Notes and simplifications
+
+- No dead-letter queue — a failed processing job is marked `failed` and its SQS message is deleted (not retried).
+- PDF validation is two-layered: the presigned upload restricts `Content-Type`/size at the S3 level, but the worker independently checks the real file bytes (`%PDF-` header) before processing, since the backend never sees the bytes before they land in S3.
+
+## Database (Postgres + Alembic)
+
+The app uses Postgres (via `asyncpg`) with schema managed by Alembic migrations.
+
+```bash
+docker compose up -d   # starts Postgres alongside the other services
+```
+
+Migrations apply automatically on app startup. To manage them manually:
+
+```bash
+# After changing a model in src/app/db/models.py
+alembic revision --autogenerate -m "describe the change"
+
+# Apply pending migrations without starting the app
+alembic upgrade head
+```
+
+Tests use an isolated, per-test SQLite database (see `tests/conftest.py`) rather than Postgres, so the test suite never needs Docker running.
