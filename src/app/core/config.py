@@ -11,6 +11,24 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     database_url: str = "sqlite+aiosqlite:///./app.db"
 
+    aws_endpoint_url: str = "http://localhost:4566"
+    aws_region: str = "us-east-1"
+    aws_access_key_id: str = "test"
+    aws_secret_access_key: str = "test"
+    s3_bucket_name: str = "ragnest-files"
+    sqs_queue_name: str = "ragnest-pdf-events"
+
+    weaviate_url: str = "http://localhost:8080"
+    weaviate_grpc_port: int = 50051
+    weaviate_collection_name: str = "PdfChunk"
+
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_embedding_model: str = "mxbai-embed-large"
+
+    pdf_max_upload_mb: int = 50
+    chunk_size: int = 1000
+    chunk_overlap: int = 200
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", case_sensitive=False)
 

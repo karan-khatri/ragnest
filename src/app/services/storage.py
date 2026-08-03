@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from functools import lru_cache
+from typing import Any
+
+import boto3
+from botocore.exceptions import ClientError
+
+from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+
+class S3Storage:
+    def __init__(self) -> None:
+        settings = get_settings()
+        self._bucket = settings.s3_bucket_name
+        self._client = boto3.client(
+            "s3",
+            endpoint_url=settings.aws_endpoint_url,
+            region_name=settings.aws_region,
+            aws_access_key_id=settings.aws_access_key_id,
+            aws_secret_access_key=settings.aws_secret_access_key,
+        )
+
+    def ensure_bucket(self) -> None:
+        try:
+            self._client.head_bucket(Bucket=self._bucket)
+        except ClientError:
+            self._client.create_bucket(Bucket=self._bucket)
+            logger.info("Created S3 bucket %s", self._bucket)
+
+    def bucket_arn(self) -> str:
+        return f"arn:aws:s3:::{self._bucket}"
+
+    def put_bucket_notification(self, queue_arn: str) -> None:
+        self._client.put_bucket_notification_configuration(
+            Bucket=self._bucket,
+            NotificationConfiguration={
+                "QueueConfigurations": [
+                    {"QueueArn": queue_arn, "Events": ["s3:ObjectCreated:*"]},
+                ]
+            },
+        )
+
+    def presign_post(self, key: str, content_type: str, max_size_bytes: int) -> dict[str, Any]:
+        return self._client.generate_presigned_post(
+            Bucket=self._bucket,
+            Key=key,
+            Fields={"Content-Type": content_type},
+            Conditions=[
+                {"Content-Type": content_type},
+                ["content-length-range", 1, max_size_bytes],
+            ],
+            ExpiresIn=3600,
+        )
+
+    async def get_object_bytes(self, key: str) -> bytes:
+        def _get() -> bytes:
+            response = self._client.get_object(Bucket=self._bucket, Key=key)
+            return response["Body"].read()  # type: ignore[no-any-return]
+
+        return await asyncio.to_thread(_get)
+
+    async def delete_object(self, key: str) -> None:
+        await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket, Key=key)
+
+
+@lru_cache
+def get_storage() -> S3Storage:
+    return S3Storage()
