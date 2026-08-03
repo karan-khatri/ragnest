@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.7
     rag_top_k: int = 5
 
+    grok_api_key: str = ""
+    grok_base_url: str = "https://api.x.ai/v1"
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", case_sensitive=False)
 

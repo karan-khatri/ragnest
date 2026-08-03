@@ -10,7 +10,7 @@ RagNest is a multi-tenant platform for ingesting documents, generating embedding
 - Health endpoint for readiness checks
 - JWT authentication with per-user document scoping
 - PDF ingestion pipeline: presigned S3 uploads, S3-event-driven SQS processing, local embeddings via Ollama, vector storage in Weaviate
-- Chat with retrieval-augmented generation, streamed over SSE, with a pluggable LLM provider (Ollama today)
+- Chat with retrieval-augmented generation, streamed over SSE, with a pluggable LLM provider (Ollama or Grok today)
 - Postgres persistence with Alembic migrations
 - Test scaffold with `pytest`
 - Code quality tooling with `ruff` and `mypy`
@@ -203,7 +203,20 @@ query --embed (Ollama)--> vector --search Weaviate (scoped to user_id, top-K)-->
 retrieved chunks + conversation history + query --> LLMProvider.stream_generate() --> streamed answer
 ```
 
-Response generation goes through an abstract `LLMProvider` (`src/app/services/llm/`) rather than calling Ollama directly, so a different backend can be added later without touching `services/rag.py` or the chat endpoint — implement a new provider class plus one new branch in `get_llm_provider()` (`src/app/services/llm/__init__.py`).
+### Switching LLM providers
+
+Response generation goes through an abstract `LLMProvider` (`src/app/services/llm/`), so the backend that actually generates chat responses is a config change, not a code change:
+
+| | `LLM_PROVIDER=ollama` (default) | `LLM_PROVIDER=grok` |
+|---|---|---|
+| Where it runs | Local, via your Ollama server | xAI's hosted API |
+| Setup | `ollama pull llama3.2` (or whichever model you set `LLM_MODEL` to) | Get an API key from [console.x.ai](https://console.x.ai) |
+| Required env vars | `LLM_PROVIDER=ollama`, `LLM_MODEL=llama3.2` | `LLM_PROVIDER=grok`, `LLM_MODEL=grok-4` (or another Grok model), `GROK_API_KEY=<your key>` |
+| Cost | Free (your compute) | Pay per token via xAI |
+
+To switch: update the relevant variables in `.env` and restart the app — no code changes needed. Adding a third provider later means one new file implementing `LLMProvider` in `src/app/services/llm/` plus one new branch in `get_llm_provider()` (`src/app/services/llm/__init__.py`); nothing in `services/rag.py` or the chat endpoint changes.
+
+Note: embeddings (used for retrieval) are separate from chat generation and are always Ollama today (`OLLAMA_EMBEDDING_MODEL`) — switching `LLM_PROVIDER` only changes which model writes the answer, not how documents are searched.
 
 ## Database (Postgres + Alembic)
 
