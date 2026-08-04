@@ -24,6 +24,7 @@ async def test_rerank_sorts_candidates_by_predicted_score_descending() -> None:
         ranked = await reranker.rerank("some query", candidates)
 
     assert [c["id"] for c in ranked] == ["b", "c", "a"]
+    assert [c["score"] for c in ranked] == [0.9, 0.5, 0.1]
     fake_model.predict.assert_called_once_with(
         [
             ("some query", "low relevance"),
@@ -49,7 +50,16 @@ async def test_noop_reranker_returns_candidates_unchanged() -> None:
 
     ranked = await NoOpReranker().rerank("some query", candidates)
 
-    assert ranked == candidates
+    assert [c["id"] for c in ranked] == ["a", "b"]
+
+
+async def test_noop_reranker_falls_back_to_rrf_score_for_citations() -> None:
+    candidates = [{"id": "a", "text": "x", "rrf_score": 0.42}, {"id": "b", "text": "y"}]
+
+    ranked = await NoOpReranker().rerank("some query", candidates)
+
+    assert ranked[0]["score"] == 0.42
+    assert ranked[1]["score"] == 0.0
 
 
 def test_get_reranker_returns_cross_encoder_for_default_setting() -> None:

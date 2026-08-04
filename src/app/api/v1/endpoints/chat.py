@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import asdict
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
@@ -110,17 +111,24 @@ async def send_message(
 
     async def event_stream() -> AsyncIterator[str]:
         collected = ""
+        citations: list[dict] = []
         try:
             async for chunk in stream_chat_response(
                 conversation.workspace_id, conversation.id, payload.content, history
             ):
+                if isinstance(chunk, list):
+                    # Always the final item yielded by stream_chat_response() -
+                    # a list of Citation dataclasses, not a text piece.
+                    citations = [asdict(citation) for citation in chunk]
+                    yield f"event: citations\ndata: {json.dumps(citations)}\n\n"
+                    continue
                 collected += chunk
                 yield f"data: {json.dumps(chunk)}\n\n"
         except Exception:
             logger.exception("Failed to generate response for conversation %s", conversation_id)
         finally:
             if collected:
-                await add_message(conversation_id, "assistant", collected)
+                await add_message(conversation_id, "assistant", collected, citations=citations or None)
                 if is_first_exchange:
                     # Best-effort: a title-generation failure must never break
                     # the actual chat response.

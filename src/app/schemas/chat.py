@@ -13,12 +13,20 @@ class CreateConversationRequest(BaseModel):
     workspace_id: str
 
 
+class Citation(BaseModel):
+    document: str
+    page: int | None
+    section: str | None
+    score: float
+
+
 class MessageResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
     role: str
     content: str
+    citations: list[Citation] | None = None
     created_at: datetime
 
 

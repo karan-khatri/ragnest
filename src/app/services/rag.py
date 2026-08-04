@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 
 from app.core.config import get_settings
 from app.core.logging import get_rag_pipeline_logger
 from app.db.models import Message
 from app.services.embeddings import get_embeddings
 from app.services.llm import LLMProvider, get_llm_provider
+from app.services.rag_retrieval import Intent, RetrievalContext, get_strategy
 from app.services.reranker import get_reranker
-from app.services.vector_store import get_vector_store
 
 logger = get_rag_pipeline_logger()
 
@@ -18,17 +19,39 @@ _SYSTEM_PROMPT_TEMPLATE = (
     "say so rather than guessing.\n\nContext:\n{context}"
 )
 
+_TRANSLATION_SYSTEM_PROMPT = (
+    "You are a helpful translation assistant. Translate the user's message as "
+    "requested, preserving meaning and tone. Do not add commentary."
+)
+
 _TITLE_SYSTEM_PROMPT = (
     "Summarize the exchange below as a conversation title. Respond with exactly one "
     "short sentence and nothing else - no quotes, no preamble, no multiple sentences."
 )
 _TITLE_MAX_LENGTH = 120
 
-_REWRITE_SYSTEM_PROMPT = (
+_CLASSIFY_AND_REWRITE_SYSTEM_PROMPT = (
     "You rewrite a user's latest question into a standalone search query for a "
-    "document retrieval system. Resolve pronouns and references using the "
-    "conversation history if needed. Respond with only the rewritten query - "
-    "no quotes, no explanation, no preamble."
+    "document retrieval system, and classify its intent. Resolve pronouns and "
+    "references using the conversation history if needed.\n\n"
+    "Respond with exactly three lines and nothing else:\n"
+    "INTENT: <one of: comparison, summary, definition, list, timeline, specific_fact, "
+    "calculation, translation, procedure, general>\n"
+    "ENTITIES: <comma-separated list of the things being compared - only for "
+    "comparison intent, leave empty otherwise>\n"
+    "QUERY: <the rewritten standalone query - for translation, this is still the "
+    "original request, e.g. \"translate 'thank you' to French\">\n\n"
+    "Intent definitions:\n"
+    "comparison - asks how two or more things differ or are alike\n"
+    "summary - asks for an overview of a document or topic\n"
+    "definition - asks what a term or concept means\n"
+    "list - asks to enumerate multiple items\n"
+    "timeline - asks about chronological order or when things happened\n"
+    "specific_fact - asks for one precise fact or value\n"
+    "calculation - asks for a number that requires arithmetic on the source data\n"
+    "translation - asks to translate text into another language\n"
+    "procedure - asks how to do something, step by step\n"
+    "general - anything else, or if you're unsure"
 )
 
 _COMPRESSION_SYSTEM_PROMPT = (
@@ -40,12 +63,27 @@ _COMPRESSION_SYSTEM_PROMPT = (
 )
 
 _REWRITE_HISTORY_TURNS = 4
-_RRF_K = 60
+_INTENT_VALUES = {intent.value for intent in Intent}
+
+
+@dataclass(frozen=True)
+class RewriteResult:
+    query: str
+    intent: Intent
+    entities: list[str]
+
+
+@dataclass(frozen=True)
+class Citation:
+    document: str
+    page: int | None
+    section: str | None
+    score: float
 
 
 async def _collect(provider: LLMProvider, messages: list[dict[str, str]]) -> str:
     """Collects a full stream_generate() response into a single string - used
-    for the pipeline's non-streaming LLM calls (rewrite, compression, title)."""
+    for the pipeline's non-streaming LLM calls (classify+rewrite, compression, title)."""
     text = ""
     async for piece in provider.stream_generate(messages):
         text += piece
@@ -67,82 +105,71 @@ def _first_sentence(text: str, max_length: int = _TITLE_MAX_LENGTH) -> str:
     return cleaned
 
 
-async def _rewrite_query(query: str, history: list[Message]) -> str:
-    """Rewrites the query into a standalone search query, using recent history
-    so follow-ups ("what about its pricing?") resolve correctly instead of
-    embedding poorly in isolation. Never blocks retrieval: falls back to the
-    original query on any failure or empty output."""
+def _parse_classify_and_rewrite(raw: str, original_query: str) -> RewriteResult:
+    intent = Intent.GENERAL
+    entities: list[str] = []
+    query: str | None = None
+
+    for line in raw.splitlines():
+        stripped = line.strip()
+        upper = stripped.upper()
+        if upper.startswith("INTENT:"):
+            value = stripped.split(":", 1)[1].strip().lower()
+            if value in _INTENT_VALUES:
+                intent = Intent(value)
+        elif upper.startswith("ENTITIES:"):
+            value = stripped.split(":", 1)[1].strip()
+            entities = [entity.strip() for entity in value.split(",") if entity.strip()]
+        elif upper.startswith("QUERY:"):
+            query = stripped.split(":", 1)[1].strip().strip('"')
+
+    if not query:
+        return RewriteResult(query=original_query, intent=Intent.GENERAL, entities=[])
+    return RewriteResult(query=query, intent=intent, entities=entities)
+
+
+async def _classify_and_rewrite(query: str, history: list[Message]) -> RewriteResult:
+    """Rewrites the query into a standalone search query and classifies its
+    intent in one LLM call, using recent history so follow-ups ("what about
+    its pricing?") resolve correctly. Never blocks retrieval: falls back to
+    the original query with general intent on any failure or unparseable
+    output."""
     recent_history = history[-_REWRITE_HISTORY_TURNS:]
-    messages: list[dict[str, str]] = [{"role": "system", "content": _REWRITE_SYSTEM_PROMPT}]
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": _CLASSIFY_AND_REWRITE_SYSTEM_PROMPT}
+    ]
     messages.extend({"role": message.role, "content": message.content} for message in recent_history)
-    messages.append({"role": "user", "content": f"Rewrite this question for search: {query}"})
+    messages.append(
+        {"role": "user", "content": f"Classify and rewrite this question for search: {query}"}
+    )
 
     logger.info(
-        "QUERY REWRITE request: original_query=%r history_turns_included=%d",
+        "CLASSIFY+REWRITE request: original_query=%r history_turns_included=%d",
         query,
         len(recent_history),
     )
-    logger.debug("QUERY REWRITE messages sent to LLM: %r", messages)
+    logger.debug("CLASSIFY+REWRITE messages sent to LLM: %r", messages)
 
     try:
-        rewritten = await _collect(get_llm_provider(), messages)
+        raw = await _collect(get_llm_provider(), messages)
     except Exception as exc:
         logger.warning(
-            "QUERY REWRITE failed (%s: %s) - falling back to the original query", type(exc).__name__, exc
+            "CLASSIFY+REWRITE failed (%s: %s) - falling back to the original query, general intent",
+            type(exc).__name__,
+            exc,
         )
-        return query
+        return RewriteResult(query=query, intent=Intent.GENERAL, entities=[])
 
-    logger.debug("QUERY REWRITE raw LLM output: %r", rewritten)
-    rewritten = rewritten.strip().strip('"')
-
-    if not rewritten:
-        logger.warning("QUERY REWRITE returned empty output - falling back to the original query")
-        return query
-
-    logger.info("QUERY REWRITE result: %r -> %r", query, rewritten)
-    return rewritten
-
-
-def _reciprocal_rank_fusion(
-    vector_results: list[dict[str, object]],
-    bm25_results: list[dict[str, object]],
-    k: int = _RRF_K,
-) -> list[dict[str, object]]:
-    """Merges and de-dupes two ranked result lists by their Weaviate object id.
-    Uses rank (not raw score) so vector cosine-similarity and BM25 score -
-    which live on incomparable scales - never need to be normalized against
-    each other."""
-    scores: dict[str, float] = {}
-    items: dict[str, dict[str, object]] = {}
-    sources: dict[str, list[str]] = {}
-    for label, results in (("vector", vector_results), ("bm25", bm25_results)):
-        for rank, item in enumerate(results):
-            item_id = str(item["id"])
-            contribution = 1.0 / (k + rank + 1)
-            scores[item_id] = scores.get(item_id, 0.0) + contribution
-            items.setdefault(item_id, item)
-            sources.setdefault(item_id, []).append(f"{label}#{rank}(+{contribution:.5f})")
-
-    ranked_ids = sorted(scores, key=lambda item_id: scores[item_id], reverse=True)
-
+    logger.debug("CLASSIFY+REWRITE raw LLM output: %r", raw)
+    result = _parse_classify_and_rewrite(raw, query)
     logger.info(
-        "MERGE (RRF) request: vector_count=%d bm25_count=%d -> merged_count=%d (k=%d)",
-        len(vector_results),
-        len(bm25_results),
-        len(ranked_ids),
-        k,
+        "CLASSIFY+REWRITE result: %r -> query=%r intent=%s entities=%s",
+        query,
+        result.query,
+        result.intent.value,
+        result.entities,
     )
-    for rank, item_id in enumerate(ranked_ids):
-        logger.debug(
-            "MERGE (RRF) result #%d id=%s fused_score=%.6f sources=%s text=%r",
-            rank,
-            item_id,
-            scores[item_id],
-            sources[item_id],
-            items[item_id].get("text"),
-        )
-
-    return [items[item_id] for item_id in ranked_ids]
+    return result
 
 
 async def _compress_context(query: str, chunks: list[dict[str, object]]) -> str:
@@ -186,9 +213,23 @@ async def _compress_context(query: str, chunks: list[dict[str, object]]) -> str:
     return compressed
 
 
+def _build_citations(chunks: list[dict[str, object]]) -> list[Citation]:
+    citations = [
+        Citation(
+            document=str(chunk.get("filename", "unknown")),
+            page=chunk.get("page"),
+            section=chunk.get("section"),
+            score=round(float(chunk.get("score", 0.0)), 4),
+        )
+        for chunk in chunks
+    ]
+    logger.info("CITATIONS built: %s", [citation.__dict__ for citation in citations])
+    return citations
+
+
 async def stream_chat_response(
     workspace_id: str, conversation_id: str, query: str, history: list[Message]
-) -> AsyncIterator[str]:
+) -> AsyncIterator[str | list[Citation]]:
     settings = get_settings()
 
     logger.info(
@@ -203,47 +244,56 @@ async def stream_chat_response(
         [{"role": m.role, "content": m.content} for m in history],
     )
 
-    rewritten_query = await _rewrite_query(query, history)
+    rewrite_result = await _classify_and_rewrite(query, history)
+    top_chunks: list[dict[str, object]] = []
 
-    logger.info("EMBEDDING request: text=%r", rewritten_query)
-    query_vector = await get_embeddings().embed(rewritten_query)
-    logger.info(
-        "EMBEDDING result: dim=%d preview=%s", len(query_vector), query_vector[:5]
-    )
+    if rewrite_result.intent == Intent.TRANSLATION:
+        logger.info("TRANSLATION intent detected - skipping retrieval entirely")
+    else:
+        logger.info("EMBEDDING request: text=%r", rewrite_result.query)
+        query_vector = await get_embeddings().embed(rewrite_result.query)
+        logger.info("EMBEDDING result: dim=%d preview=%s", len(query_vector), query_vector[:5])
 
-    vector_results = await get_vector_store().search(
-        workspace_id, conversation_id, query_vector, settings.rag_candidate_pool_size
-    )
-    bm25_results = await get_vector_store().bm25_search(
-        workspace_id, conversation_id, rewritten_query, settings.rag_candidate_pool_size
-    )
-    merged = _reciprocal_rank_fusion(vector_results, bm25_results)
+        strategy = get_strategy(rewrite_result.intent)
+        ctx = RetrievalContext(
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            query_vector=query_vector,
+            rewritten_query=rewrite_result.query,
+            entities=rewrite_result.entities,
+            settings=settings,
+        )
+        logger.info("RETRIEVAL STRATEGY: intent=%s", rewrite_result.intent.value)
+        candidates = await strategy.retrieve(ctx)
+        reranked = await get_reranker().rerank(rewrite_result.query, candidates)
+        top_chunks = await strategy.postprocess(reranked, ctx)
+        logger.info(
+            "TOP-K SELECTION: intent=%s keeping %d chunk(s): %s",
+            rewrite_result.intent.value,
+            len(top_chunks),
+            [chunk.get("id") for chunk in top_chunks],
+        )
 
-    reranked = await get_reranker().rerank(rewritten_query, merged)
-    top_chunks = reranked[: settings.rag_top_k]
-    logger.info(
-        "TOP-K SELECTION: keeping %d of %d reranked candidates: %s",
-        len(top_chunks),
-        len(reranked),
-        [chunk.get("id") for chunk in top_chunks],
-    )
+    citations = _build_citations(top_chunks)
 
     # Compression judges relevance against the user's actual question, not the
     # retrieval-only rewritten one.
     context = await _compress_context(query, top_chunks)
 
-    messages: list[dict[str, str]] = [
-        {
-            "role": "system",
-            "content": _SYSTEM_PROMPT_TEMPLATE.format(
-                context=context or "No relevant documents found."
-            ),
-        }
-    ]
+    system_content = (
+        _TRANSLATION_SYSTEM_PROMPT
+        if rewrite_result.intent == Intent.TRANSLATION
+        else _SYSTEM_PROMPT_TEMPLATE.format(context=context or "No relevant documents found.")
+    )
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_content}]
     messages.extend({"role": message.role, "content": message.content} for message in history)
     messages.append({"role": "user", "content": query})
 
-    logger.info("FINAL GENERATION request: message_count=%d", len(messages))
+    logger.info(
+        "FINAL GENERATION request: message_count=%d intent=%s",
+        len(messages),
+        rewrite_result.intent.value,
+    )
     logger.debug("FINAL GENERATION messages sent to LLM: %r", messages)
 
     answer = ""
@@ -254,6 +304,8 @@ async def stream_chat_response(
     logger.info("FINAL GENERATION result: %d chars", len(answer))
     logger.debug("FINAL GENERATION answer: %r", answer)
     logger.info("PIPELINE END conversation_id=%s", conversation_id)
+
+    yield citations
 
 
 async def generate_conversation_title(query: str, answer: str) -> str:

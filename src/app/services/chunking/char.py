@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from app.core.config import get_settings
-from app.services.chunking.base import ChunkingStrategy
+from app.services.chunking.base import Chunk, ChunkingStrategy, join_pages_with_offsets, page_for_offset
+from app.services.pdf_extraction import PageText
 
 
 class CharChunker(ChunkingStrategy):
     """Fixed-size sliding-window chunking by character count, with overlap."""
 
-    async def chunk(self, text: str) -> list[str]:
+    async def chunk(self, pages: list[PageText]) -> list[Chunk]:
         settings = get_settings()
         chunk_size = settings.chunk_size
         overlap = settings.chunk_overlap
@@ -17,16 +18,22 @@ class CharChunker(ChunkingStrategy):
         if overlap >= chunk_size:
             raise ValueError("overlap must be smaller than chunk_size")
 
+        text, boundaries = join_pages_with_offsets(pages)
         stripped = text.strip()
         if not stripped:
             return []
+        # strip() only trims leading whitespace here for offset purposes -
+        # leading offset shift keeps page lookups accurate.
+        leading_trim = len(text) - len(text.lstrip())
 
-        chunks: list[str] = []
+        chunks: list[Chunk] = []
         step = chunk_size - overlap
         for start in range(0, len(stripped), step):
             piece = stripped[start : start + chunk_size]
             if piece:
-                chunks.append(piece)
+                chunks.append(
+                    Chunk(text=piece, page=page_for_offset(start + leading_trim, boundaries))
+                )
             if start + chunk_size >= len(stripped):
                 break
         return chunks

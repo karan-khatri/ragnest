@@ -17,4 +17,9 @@ class NoOpReranker(RerankerProvider):
             "RERANK skipped (reranker_provider=none): passing through %d candidates unchanged",
             len(candidates),
         )
+        # No reranker score to attach - citations still need a "score" key, so
+        # fall back to whatever retrieval-stage score is already present
+        # (RRF's fused score, or a single-source retrieval score).
+        for candidate in candidates:
+            candidate.setdefault("score", candidate.get("rrf_score", 0.0))
         return candidates

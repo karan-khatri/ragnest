@@ -8,9 +8,10 @@ from typing import Any
 from urllib.parse import unquote_plus
 
 from app.services.chunking import get_chunker
+from app.services.chunking.base import Chunk
 from app.services.documents import document_id_from_key, get_document, update_status
 from app.services.embeddings import EmbeddingError, EmbeddingProvider, get_embeddings
-from app.services.pdf_extraction import extract_text, is_valid_pdf
+from app.services.pdf_extraction import extract_pages, is_valid_pdf
 from app.services.sqs import get_queue
 from app.services.storage import get_storage
 from app.services.vector_store import get_vector_store
@@ -83,23 +84,26 @@ class PDFIngestionWorker:
     async def _embed_chunk(
         self,
         embeddings_client: EmbeddingProvider,
-        text: str,
+        chunk: Chunk,
         document_id: str,
         depth: int = 0,
-    ) -> list[tuple[str, list[float]]]:
+    ) -> list[tuple[Chunk, list[float]]]:
         """Embeds one chunk, recursively splitting it in half on a context-
         length overflow rather than losing the whole document to one dense
         chunk. Gives up (dropping just that piece, with a warning) once too
-        deep or too small to usefully split further."""
+        deep or too small to usefully split further. A split keeps the
+        parent's page/section on both halves."""
         try:
-            vector = await embeddings_client.embed(text)
-            return [(text, vector)]
+            vector = await embeddings_client.embed(chunk.text)
+            return [(chunk, vector)]
         except EmbeddingError as exc:
-            can_split = depth < _MAX_CHUNK_SPLIT_DEPTH and len(text) > _MIN_SPLITTABLE_CHUNK_LENGTH
+            can_split = depth < _MAX_CHUNK_SPLIT_DEPTH and len(chunk.text) > _MIN_SPLITTABLE_CHUNK_LENGTH
             if can_split and "context length" in str(exc).lower():
-                midpoint = len(text) // 2
-                left = await self._embed_chunk(embeddings_client, text[:midpoint], document_id, depth + 1)
-                right = await self._embed_chunk(embeddings_client, text[midpoint:], document_id, depth + 1)
+                midpoint = len(chunk.text) // 2
+                left_chunk = Chunk(text=chunk.text[:midpoint], page=chunk.page, section=chunk.section)
+                right_chunk = Chunk(text=chunk.text[midpoint:], page=chunk.page, section=chunk.section)
+                left = await self._embed_chunk(embeddings_client, left_chunk, document_id, depth + 1)
+                right = await self._embed_chunk(embeddings_client, right_chunk, document_id, depth + 1)
                 return left + right
             logger.warning(
                 "Skipping a chunk for document %s that could not be embedded: %s", document_id, exc
@@ -133,21 +137,23 @@ class PDFIngestionWorker:
             if document is None:
                 raise ValueError(f"No document record found for {document_id}")
 
-            text = extract_text(pdf_bytes)
-            chunks = await get_chunker().chunk(text)
+            pages = extract_pages(pdf_bytes)
+            chunks = await get_chunker().chunk(pages)
             if not chunks:
                 raise ValueError("No extractable text found in PDF")
 
             embeddings_client = get_embeddings()
-            embedded: list[tuple[str, list[float]]] = []
+            embedded: list[tuple[Chunk, list[float]]] = []
             for chunk in chunks:
                 embedded.extend(await self._embed_chunk(embeddings_client, chunk, document_id))
 
             if not embedded:
                 raise ValueError("No chunks could be embedded")
 
-            embedded_texts = [text for text, _ in embedded]
+            embedded_texts = [chunk.text for chunk, _ in embedded]
             vectors = [vector for _, vector in embedded]
+            embedded_pages = [chunk.page for chunk, _ in embedded]
+            embedded_sections = [chunk.section for chunk, _ in embedded]
 
             await get_vector_store().upsert_chunks(
                 document_id,
@@ -157,6 +163,8 @@ class PDFIngestionWorker:
                 document.original_filename,
                 embedded_texts,
                 vectors,
+                embedded_pages,
+                embedded_sections,
             )
             await update_status(document_id, "completed", chunk_count=len(embedded_texts))
             logger.info(

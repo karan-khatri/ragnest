@@ -3,7 +3,9 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from app.services.chunking.base import Chunk
 from app.services.embeddings import EmbeddingError
+from app.services.pdf_extraction import PageText
 from app.workers.pdf_worker import PDFIngestionWorker
 
 PDF_HEADER = b"%PDF-1.4\n%%EOF"
@@ -30,9 +32,10 @@ def _s3_event_record(key: str) -> dict[str, Any]:
     return {"s3": {"bucket": {"name": "ragnest-files"}, "object": {"key": key}}}
 
 
-def _fake_chunker(chunks: list[str]) -> MagicMock:
+def _fake_chunker(chunks: list[str] | list[Chunk]) -> MagicMock:
+    resolved = [c if isinstance(c, Chunk) else Chunk(text=c, page=1) for c in chunks]
     chunker = MagicMock()
-    chunker.chunk = AsyncMock(return_value=chunks)
+    chunker.chunk = AsyncMock(return_value=resolved)
     return chunker
 
 
@@ -64,8 +67,8 @@ async def test_process_record_valid_pdf_completes_and_upserts() -> None:
         ),
         patch("app.workers.pdf_worker.update_status", fake_update_status),
         patch(
-            "app.workers.pdf_worker.extract_text",
-            return_value="hello world, this is pdf text",
+            "app.workers.pdf_worker.extract_pages",
+            return_value=[PageText(page=1, text="hello world, this is pdf text")],
         ),
     ):
         await worker._process_record(_s3_event_record(key))
@@ -78,6 +81,8 @@ async def test_process_record_valid_pdf_completes_and_upserts() -> None:
         "sample.pdf",
         ["hello world, this is pdf text"],
         [[0.1, 0.2, 0.3]],
+        [1],
+        [None],
     )
     fake_update_status.assert_any_await(document_id, "processing")
     last_call = fake_update_status.await_args_list[-1]
@@ -143,7 +148,7 @@ async def test_process_record_splits_a_chunk_that_exceeds_the_context_length() -
         patch("app.workers.pdf_worker.update_status", fake_update_status),
         # chunk_size default (1000) won't split this on its own - the single
         # 200-char chunk is what needs recursive splitting once embedding fails.
-        patch("app.workers.pdf_worker.extract_text", return_value="x" * 200),
+        patch("app.workers.pdf_worker.extract_pages", return_value=[PageText(page=1, text="x" * 200)]),
     ):
         await worker._process_record(_s3_event_record(key))
 
@@ -189,7 +194,10 @@ async def test_process_record_skips_an_unembeddable_chunk_but_completes_with_the
             "app.workers.pdf_worker.get_chunker",
             return_value=_fake_chunker(["good chunk", "bad chunk"]),
         ),
-        patch("app.workers.pdf_worker.extract_text", return_value="irrelevant, the chunker is mocked"),
+        patch(
+            "app.workers.pdf_worker.extract_pages",
+            return_value=[PageText(page=1, text="irrelevant, the chunker is mocked")],
+        ),
     ):
         await worker._process_record(_s3_event_record(key))
 
@@ -225,7 +233,10 @@ async def test_process_record_fails_document_when_every_chunk_is_unembeddable() 
         ),
         patch("app.workers.pdf_worker.update_status", fake_update_status),
         patch("app.workers.pdf_worker.get_chunker", return_value=_fake_chunker(["bad chunk"])),
-        patch("app.workers.pdf_worker.extract_text", return_value="irrelevant, the chunker is mocked"),
+        patch(
+            "app.workers.pdf_worker.extract_pages",
+            return_value=[PageText(page=1, text="irrelevant, the chunker is mocked")],
+        ),
     ):
         await worker._process_record(_s3_event_record(key))
 

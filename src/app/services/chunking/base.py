@@ -1,9 +1,45 @@
 from __future__ import annotations
 
+import bisect
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+from app.services.pdf_extraction import PageText
+
+_PAGE_JOIN_SEPARATOR = "\n\n"
+
+
+@dataclass(frozen=True)
+class Chunk:
+    text: str
+    page: int
+    section: str | None = None
 
 
 class ChunkingStrategy(ABC):
     @abstractmethod
-    async def chunk(self, text: str) -> list[str]:
-        """Split extracted document text into chunks ready for embedding."""
+    async def chunk(self, pages: list[PageText]) -> list[Chunk]:
+        """Split extracted document pages into chunks ready for embedding."""
+
+
+def join_pages_with_offsets(pages: list[PageText]) -> tuple[str, list[tuple[int, int]]]:
+    """Joins page texts into one string for algorithms that need to work over
+    continuous text (sliding windows, heading detection spanning a page
+    break), while keeping a char-offset -> page-number map so each resulting
+    chunk can still be attributed to a page."""
+    parts: list[str] = []
+    boundaries: list[tuple[int, int]] = []
+    offset = 0
+    for page in pages:
+        boundaries.append((offset, page.page))
+        parts.append(page.text)
+        offset += len(page.text) + len(_PAGE_JOIN_SEPARATOR)
+    return _PAGE_JOIN_SEPARATOR.join(parts), boundaries
+
+
+def page_for_offset(offset: int, boundaries: list[tuple[int, int]]) -> int:
+    """Returns the page number containing the given char offset into the
+    string produced by join_pages_with_offsets()."""
+    index = bisect.bisect_right([b[0] for b in boundaries], offset) - 1
+    index = max(index, 0)
+    return boundaries[index][1]

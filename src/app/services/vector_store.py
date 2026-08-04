@@ -42,6 +42,8 @@ class WeaviateStore:
             Property(name="chunk_index", data_type=DataType.INT),
             Property(name="text", data_type=DataType.TEXT),
             Property(name="filename", data_type=DataType.TEXT),
+            Property(name="page", data_type=DataType.INT),
+            Property(name="section", data_type=DataType.TEXT),
         ]
         if not self._client.collections.exists(self._collection_name):
             self._client.collections.create(
@@ -73,11 +75,15 @@ class WeaviateStore:
         filename: str,
         chunks: list[str],
         vectors: list[list[float]],
+        pages: list[int],
+        sections: list[str | None],
     ) -> None:
         def _upsert() -> None:
             collection = self._client.collections.get(self._collection_name)
             with collection.batch.dynamic() as batch:
-                for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True)):
+                for index, (chunk, vector, page, section) in enumerate(
+                    zip(chunks, vectors, pages, sections, strict=True)
+                ):
                     batch.add_object(
                         properties={
                             "document_id": document_id,
@@ -87,6 +93,8 @@ class WeaviateStore:
                             "chunk_index": index,
                             "text": chunk,
                             "filename": filename,
+                            "page": page,
+                            "section": section,
                         },
                         vector=vector,
                     )
@@ -102,6 +110,32 @@ class WeaviateStore:
                 )
 
         await asyncio.to_thread(_upsert)
+
+    async def fetch_chunks_by_document(
+        self, document_id: str, chunk_indices: list[int]
+    ) -> list[dict[str, object]]:
+        """Fetches specific chunks of a document by index - used by the
+        Procedure retrieval strategy to pull in the chunks immediately before
+        / after a matched chunk so a step-by-step answer isn't missing its
+        neighbors, without a full similarity search."""
+        logger.info(
+            "FETCH BY INDEX request: document_id=%s chunk_indices=%s", document_id, chunk_indices
+        )
+        if not chunk_indices:
+            return []
+
+        def _fetch() -> list[dict[str, object]]:
+            collection = self._client.collections.get(self._collection_name)
+            response = collection.query.fetch_objects(
+                filters=Filter.by_property("document_id").equal(document_id)
+                & Filter.by_property("chunk_index").contains_any(chunk_indices),
+                return_properties=["document_id", "text", "filename", "chunk_index", "page", "section"],
+            )
+            return [{**obj.properties, "id": str(obj.uuid)} for obj in response.objects]
+
+        results = await asyncio.to_thread(_fetch)
+        logger.info("FETCH BY INDEX returned %d result(s)", len(results))
+        return results
 
     def _scope_filter(self, workspace_id: str, conversation_id: str | None) -> Filter:
         # Retrieval scope: this workspace's shared docs (conversation_id is
@@ -132,7 +166,7 @@ class WeaviateStore:
                 near_vector=query_vector,
                 limit=top_k,
                 filters=self._scope_filter(workspace_id, conversation_id),
-                return_properties=["document_id", "text", "filename", "chunk_index"],
+                return_properties=["document_id", "text", "filename", "chunk_index", "page", "section"],
                 return_metadata=MetadataQuery(distance=True),
             )
             return [
@@ -177,7 +211,7 @@ class WeaviateStore:
                 query=query_text,
                 limit=top_k,
                 filters=self._scope_filter(workspace_id, conversation_id),
-                return_properties=["document_id", "text", "filename", "chunk_index"],
+                return_properties=["document_id", "text", "filename", "chunk_index", "page", "section"],
                 return_metadata=MetadataQuery(score=True),
             )
             return [

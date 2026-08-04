@@ -187,21 +187,43 @@ curl -s -N -X POST http://localhost:8000/api/v1/conversations/<conversation_id>/
 # -> data: "partial "
 #    data: "response "
 #    data: "text..."
+#    event: citations
+#    data: [{"document": "policy.pdf", "page": 4, "section": "Authentication", "score": 0.94}]
 #    data: [DONE]
 
-# 3. Fetch the full conversation (persisted user + assistant messages)
+# 3. Fetch the full conversation (persisted user + assistant messages, citations included)
 curl -s http://localhost:8000/api/v1/conversations/<conversation_id> \
   -H "Authorization: Bearer <access_token>"
 ```
 
-Each SSE `data:` line is a JSON-encoded string chunk (not raw text — this correctly handles chunks containing newlines); the stream ends with a literal `data: [DONE]`.
+Each SSE `data:` line is a JSON-encoded string chunk (not raw text — this correctly handles chunks containing newlines). Exactly one named `event: citations` line is sent right before the end of the stream, carrying a JSON array of `{document, page, section, score}` objects for the chunks the answer was actually built from (empty array if none, e.g. for a translation request - see "Intent classification" below). The stream always ends with a literal `data: [DONE]`.
 
 ### How it works
 
 ```
-query --embed (Ollama)--> vector --search Weaviate (scoped to user_id, top-K)--> retrieved chunks
-retrieved chunks + conversation history + query --> LLMProvider.stream_generate() --> streamed answer
+query --classify+rewrite (one LLM call)--> standalone query + intent + entities
+standalone query --embed--> vector --intent-specific retrieval strategy--> candidate chunks
+candidate chunks --rerank--> top-K chunks --citations + compress--> context
+context + conversation history + query --> LLMProvider.stream_generate() --> streamed answer + citations
 ```
+
+### Intent classification and retrieval strategies
+
+Before retrieval, one LLM call (`_classify_and_rewrite` in `src/app/services/rag.py`) both rewrites the question into a standalone search query *and* classifies its intent, so a follow-up question only costs one extra round trip, not two. The intent then picks a retrieval strategy from `src/app/services/rag_retrieval.py` instead of always running the same fixed hybrid search:
+
+| Intent | Retrieval strategy |
+|---|---|
+| `general` (fallback, or classification failure) | Hybrid dense + BM25, RRF-merged, default top-K - today's original behavior |
+| `definition` | Dense-only (BM25 doesn't help with conceptual questions), narrow top-K |
+| `specific_fact` / `calculation` | Hybrid, BM25 favored (exact terms/numbers matter); calculation also surfaces numeric-content chunks first |
+| `list` | Hybrid, then near-duplicate chunks are dropped so top-K isn't wasted on redundant items |
+| `summary` | Wider candidate pool, then chunks are bucketed by position in the document so coverage spreads out instead of clustering around one passage |
+| `timeline` | Hybrid, then final ordering by a year extracted from each chunk's text |
+| `comparison` | Retrieves separately per entity being compared, then interleaves results round-robin so no single entity dominates |
+| `procedure` | After finding the best-matching chunks, fetches their immediate neighbors by chunk index so a step-by-step answer isn't missing a step, then orders by document position instead of relevance |
+| `translation` | Skips retrieval entirely - no vector/BM25/rerank calls, no document context in the answer |
+
+Every path still shares the same reranker and citation-building step; only what gets retrieved (and how the final set is ordered) changes.
 
 ### Switching LLM providers
 
@@ -216,7 +238,7 @@ Response generation goes through an abstract `LLMProvider` (`src/app/services/ll
 
 To switch: update the relevant variables in `.env` and restart the app — no code changes needed. Adding a third provider later means one new file implementing `LLMProvider` in `src/app/services/llm/` plus one new branch in `get_llm_provider()` (`src/app/services/llm/__init__.py`); nothing in `services/rag.py` or the chat endpoint changes.
 
-Note: embeddings (used for retrieval) are separate from chat generation and are always Ollama today (`OLLAMA_EMBEDDING_MODEL`) — switching `LLM_PROVIDER` only changes which model writes the answer, not how documents are searched.
+Note: embeddings (used for retrieval) are separate from chat generation and go through their own `EMBEDDING_PROVIDER` setting (`src/app/services/embeddings/`) — switching `LLM_PROVIDER` only changes which model writes the answer, not how documents are searched. Chunking (`CHUNKING_STRATEGY`) and reranking (`RERANKER_PROVIDER`, `RAG_RERANKER_MODEL`) are similarly independent config knobs - see `docs/DECISIONS.md` for the tradeoffs and caveats of each.
 
 ## Database (Postgres + Alembic)
 

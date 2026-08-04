@@ -44,18 +44,27 @@ async def list_conversations_for_user(user_id: str) -> list[Conversation]:
         return list(result.scalars().all())
 
 
-async def add_message(conversation_id: str, role: str, content: str) -> Message:
-    message = Message(id=str(uuid.uuid4()), conversation_id=conversation_id, role=role, content=content)
+async def add_message(
+    conversation_id: str, role: str, content: str, citations: list[dict] | None = None
+) -> Message:
+    message = Message(
+        id=str(uuid.uuid4()),
+        conversation_id=conversation_id,
+        role=role,
+        content=content,
+        citations=citations,
+    )
     async with async_session_factory() as session:
         session.add(message)
         await session.commit()
         await session.refresh(message)
     logger.info(
-        "Message added: id=%s conversation_id=%s role=%s content_length=%d",
+        "Message added: id=%s conversation_id=%s role=%s content_length=%d citation_count=%d",
         message.id,
         conversation_id,
         role,
         len(content),
+        len(citations) if citations else 0,
     )
     return message
 

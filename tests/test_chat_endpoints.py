@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.rag import Citation
 
 pytestmark = pytest.mark.usefixtures("test_db")
 
@@ -105,6 +106,48 @@ def test_send_message_streams_response_and_persists_assistant_message() -> None:
     assert detail["messages"][0]["content"] == "Hi there"
     assert detail["messages"][1]["role"] == "assistant"
     assert detail["messages"][1]["content"] == "Hello world"
+
+
+def test_send_message_streams_citations_event_and_persists_them() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "citeuser@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=headers
+    ).json()["data"]["id"]
+
+    async def fake_stream_chat_response(
+        workspace_id: str, conversation_id: str, query: str, history: list[object]
+    ) -> AsyncIterator[str | list[Citation]]:
+        yield "The answer"
+        yield [Citation(document="policy.pdf", page=4, section="Authentication", score=0.94)]
+
+    with (
+        patch("app.api.v1.endpoints.chat.stream_chat_response", fake_stream_chat_response),
+        patch(
+            "app.api.v1.endpoints.chat.generate_conversation_title",
+            AsyncMock(return_value="A title"),
+        ),
+    ):
+        response = client.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            json={"content": "What does the policy say?"},
+            headers=headers,
+        )
+
+    assert response.status_code == 200
+    assert "event: citations" in response.text
+    assert '"document": "policy.pdf"' in response.text
+    assert '"page": 4' in response.text
+    assert '"score": 0.94' in response.text
+
+    detail = client.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()["data"]
+    assistant_message = detail["messages"][1]
+    assert assistant_message["citations"] == [
+        {"document": "policy.pdf", "page": 4, "section": "Authentication", "score": 0.94}
+    ]
 
 
 def test_first_exchange_sets_title_but_second_exchange_does_not_overwrite_it() -> None:

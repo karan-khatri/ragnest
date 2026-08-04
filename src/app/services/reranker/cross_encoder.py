@@ -38,16 +38,19 @@ class CrossEncoderReranker(RerankerProvider):
             start = time.perf_counter()
             scores = self._model.predict(pairs)
             duration_ms = (time.perf_counter() - start) * 1000
-            ranked = sorted(zip(candidates, scores, strict=True), key=lambda pair: pair[1], reverse=True)
             for candidate, score in zip(candidates, scores, strict=True):
+                # Attached for downstream use (citations) - previously computed
+                # and then silently discarded once used for sorting.
+                candidate["score"] = float(score)
                 logger.debug(
                     "RERANK score id=%s score=%.6f text=%r",
                     candidate.get("id"),
                     score,
                     candidate.get("text"),
                 )
+            ranked = sorted(candidates, key=lambda candidate: candidate["score"], reverse=True)
             logger.info("RERANK scored %d pairs in %.1fms", len(pairs), duration_ms)
-            return [candidate for candidate, _ in ranked]
+            return ranked
 
         ranked = await asyncio.to_thread(_rerank)
         logger.info("RERANK sorted order (highest first): %s", [item.get("id") for item in ranked])
