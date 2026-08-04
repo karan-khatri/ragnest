@@ -6,6 +6,7 @@ import type { components } from "@/lib/api/schema"
 export type Conversation = components["schemas"]["ConversationResponse"]
 export type ConversationDetail = components["schemas"]["ConversationDetail"]
 export type Message = components["schemas"]["MessageResponse"]
+export type Citation = components["schemas"]["Citation"]
 
 export function useConversations() {
   return useQuery({

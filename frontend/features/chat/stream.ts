@@ -3,10 +3,13 @@ import { fetchEventSource } from "@microsoft/fetch-event-source"
 import { useAuthStore } from "@/features/auth/store"
 import { API_V1_URL } from "@/lib/api/client"
 
+import type { Citation } from "./api"
+
 interface StreamMessageOptions {
   conversationId: string
   content: string
   onChunk: (chunk: string) => void
+  onCitations?: (citations: Citation[]) => void
   onDone: () => void
   onError: (error: Error) => void
   signal?: AbortSignal
@@ -19,12 +22,14 @@ interface StreamMessageOptions {
  * requires, so this uses fetch-based SSE instead. See frontend/TECHNICAL.md
  * "Streaming chat" for why. The backend's wire format is documented in the
  * root README's "Chat / RAG" section: `data: "<json-encoded-chunk>"` per
- * token, terminated by a literal `data: [DONE]` (not JSON-encoded).
+ * token, one named `event: citations` line carrying a JSON array right
+ * before the end, terminated by a literal `data: [DONE]` (not JSON-encoded).
  */
 export async function streamMessage({
   conversationId,
   content,
   onChunk,
+  onCitations,
   onDone,
   onError,
   signal,
@@ -47,6 +52,14 @@ export async function streamMessage({
         }
       },
       onmessage(event) {
+        if (event.event === "citations") {
+          try {
+            onCitations?.(JSON.parse(event.data) as Citation[])
+          } catch {
+            // Ignore malformed citations rather than aborting the whole stream.
+          }
+          return
+        }
         if (event.data === "[DONE]") {
           onDone()
           return

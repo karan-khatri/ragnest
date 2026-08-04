@@ -6,11 +6,12 @@ import remarkGfm from "remark-gfm"
 
 import { Skeleton } from "@/components/ui/skeleton"
 
-import type { Message } from "./api"
+import type { Citation, Message } from "./api"
 
 interface MessageThreadProps {
   messages: Message[]
   streamingText: string | null
+  streamingCitations?: Citation[]
   isStreaming: boolean
   isLoading: boolean
   error: string | null
@@ -21,6 +22,7 @@ const AUTO_SCROLL_THRESHOLD_PX = 80
 export function MessageThread({
   messages,
   streamingText,
+  streamingCitations = [],
   isStreaming,
   isLoading,
   error,
@@ -79,6 +81,7 @@ export function MessageThread({
               className="ml-0.5 inline-block h-[1.1em] w-[2px] translate-y-[2px] animate-pulse bg-primary align-baseline"
             />
             <span className="sr-only">Response is still generating.</span>
+            <CitationList citations={streamingCitations} />
           </div>
         ) : null}
 
@@ -109,6 +112,27 @@ function MessageBubble({ message }: { message: Message }) {
   return (
     <div className="text-[15px] leading-7 text-foreground/90">
       <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+      <CitationList citations={message.citations ?? []} />
+    </div>
+  )
+}
+
+function CitationList({ citations }: { citations: Citation[] }) {
+  if (citations.length === 0) return null
+
+  return (
+    <div className="mt-3 flex flex-col gap-1.5 border-t border-border/60 pt-3">
+      <p className="text-xs font-medium text-muted-foreground">Sources</p>
+      <ul className="flex flex-col gap-1">
+        {citations.map((citation, index) => (
+          <li key={index} className="text-xs text-muted-foreground">
+            <span className="font-medium text-foreground/80">{citation.document}</span>
+            {citation.page !== null ? ` · Page ${citation.page}` : ""}
+            {citation.section ? ` · ${citation.section}` : ""}
+            {` · Score ${citation.score.toFixed(2)}`}
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

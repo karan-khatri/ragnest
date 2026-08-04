@@ -13,7 +13,7 @@ function ConversationPageContent() {
   const router = useRouter()
   const conversationId = params.conversationId
 
-  const { messages, streamingText, isStreaming, error, isLoading, sendMessage } =
+  const { messages, streamingText, streamingCitations, isStreaming, error, isLoading, sendMessage } =
     useChatSession(conversationId)
 
   const autoSentRef = useRef(false)
@@ -34,6 +34,7 @@ function ConversationPageContent() {
       <MessageThread
         messages={messages}
         streamingText={streamingText}
+        streamingCitations={streamingCitations}
         isStreaming={isStreaming}
         isLoading={isLoading}
         error={error}

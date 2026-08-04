@@ -55,6 +55,39 @@ describe("streamMessage", () => {
     vi.unstubAllGlobals()
   })
 
+  it("routes the named citations event to onCitations, separately from text chunks", async () => {
+    const citationsPayload = [{ document: "policy.pdf", page: 4, section: "Authentication", score: 0.94 }]
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        `data: ${JSON.stringify("The answer")}`,
+        `event: citations\ndata: ${JSON.stringify(citationsPayload)}`,
+        "data: [DONE]",
+      ]),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const chunks: string[] = []
+    let receivedCitations: unknown = null
+
+    await streamMessage({
+      conversationId: "conv-1",
+      content: "hi",
+      onChunk: (chunk) => chunks.push(chunk),
+      onCitations: (citations) => {
+        receivedCitations = citations
+      },
+      onDone: () => {},
+      onError: (err) => {
+        throw err
+      },
+    })
+
+    expect(chunks).toEqual(["The answer"])
+    expect(receivedCitations).toEqual(citationsPayload)
+
+    vi.unstubAllGlobals()
+  })
+
   it("reports a failed connection via onError", async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 500 }))
     vi.stubGlobal("fetch", fetchMock)

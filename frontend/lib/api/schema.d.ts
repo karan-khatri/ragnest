@@ -775,11 +775,24 @@ export interface components {
             role: string;
             /** Content */
             content: string;
+            /** Citations */
+            citations: components["schemas"]["Citation"][] | null;
             /**
              * Created At
              * Format: date-time
              */
             created_at: string;
+        };
+        /** Citation */
+        Citation: {
+            /** Document */
+            document: string;
+            /** Page */
+            page: number | null;
+            /** Section */
+            section: string | null;
+            /** Score */
+            score: number;
         };
         /** PresignRequest */
         PresignRequest: {
