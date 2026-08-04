@@ -10,13 +10,20 @@ from urllib.parse import unquote_plus
 from app.core.config import get_settings
 from app.services.chunking import chunk_text
 from app.services.documents import document_id_from_key, get_document, update_status
-from app.services.embeddings import get_embeddings
+from app.services.embeddings import EmbeddingError, OllamaEmbeddings, get_embeddings
 from app.services.pdf_extraction import extract_text, is_valid_pdf
 from app.services.sqs import get_queue
 from app.services.storage import get_storage
 from app.services.vector_store import get_vector_store
 
 logger = logging.getLogger(__name__)
+
+# chunk_text splits by characters, but the embedding model's context limit is
+# in tokens - dense/garbled text (OCR artifacts, non-Latin scripts, broken PDF
+# font mappings) can pack far more tokens per character than typical English,
+# so a character-bounded chunk can still overflow the model's context window.
+_MAX_CHUNK_SPLIT_DEPTH = 3
+_MIN_SPLITTABLE_CHUNK_LENGTH = 50
 
 
 class PDFIngestionWorker:
@@ -73,6 +80,32 @@ class PDFIngestionWorker:
 
         await self._queue.delete_message(receipt_handle)
 
+    async def _embed_chunk(
+        self,
+        embeddings_client: OllamaEmbeddings,
+        text: str,
+        document_id: str,
+        depth: int = 0,
+    ) -> list[tuple[str, list[float]]]:
+        """Embeds one chunk, recursively splitting it in half on a context-
+        length overflow rather than losing the whole document to one dense
+        chunk. Gives up (dropping just that piece, with a warning) once too
+        deep or too small to usefully split further."""
+        try:
+            vector = await embeddings_client.embed(text)
+            return [(text, vector)]
+        except EmbeddingError as exc:
+            can_split = depth < _MAX_CHUNK_SPLIT_DEPTH and len(text) > _MIN_SPLITTABLE_CHUNK_LENGTH
+            if can_split and "context length" in str(exc).lower():
+                midpoint = len(text) // 2
+                left = await self._embed_chunk(embeddings_client, text[:midpoint], document_id, depth + 1)
+                right = await self._embed_chunk(embeddings_client, text[midpoint:], document_id, depth + 1)
+                return left + right
+            logger.warning(
+                "Skipping a chunk for document %s that could not be embedded: %s", document_id, exc
+            )
+            return []
+
     async def _process_record(self, record: dict[str, Any]) -> None:
         settings = get_settings()
         storage = get_storage()
@@ -107,7 +140,15 @@ class PDFIngestionWorker:
                 raise ValueError("No extractable text found in PDF")
 
             embeddings_client = get_embeddings()
-            vectors = [await embeddings_client.embed(chunk) for chunk in chunks]
+            embedded: list[tuple[str, list[float]]] = []
+            for chunk in chunks:
+                embedded.extend(await self._embed_chunk(embeddings_client, chunk, document_id))
+
+            if not embedded:
+                raise ValueError("No chunks could be embedded")
+
+            embedded_texts = [text for text, _ in embedded]
+            vectors = [vector for _, vector in embedded]
 
             await get_vector_store().upsert_chunks(
                 document_id,
@@ -115,11 +156,14 @@ class PDFIngestionWorker:
                 document.workspace_id,
                 document.conversation_id,
                 document.original_filename,
-                chunks,
+                embedded_texts,
                 vectors,
             )
-            await update_status(document_id, "completed", chunk_count=len(chunks))
-            logger.info("Completed processing document %s (%d chunks)", document_id, len(chunks))
+            await update_status(document_id, "completed", chunk_count=len(embedded_texts))
+            logger.info(
+                "Completed processing document %s (%d/%d chunks embedded)",
+                document_id, len(embedded_texts), len(chunks),
+            )
         except Exception as exc:
             logger.exception("Failed to process document %s", document_id)
             await update_status(document_id, "failed", error_message=str(exc))
