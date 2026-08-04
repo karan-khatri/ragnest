@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     llm_model: str = "llama3.2"
     llm_temperature: float = 0.7
     rag_top_k: int = 5
+    rag_candidate_pool_size: int = 40
+    rag_reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
     grok_api_key: str = ""
     grok_base_url: str = "https://api.x.ai/v1"

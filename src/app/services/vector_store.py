@@ -90,27 +90,43 @@ class WeaviateStore:
 
         await asyncio.to_thread(_upsert)
 
+    def _scope_filter(self, workspace_id: str, conversation_id: str | None) -> Filter:
+        # Retrieval scope: this workspace's shared docs (conversation_id is
+        # null) plus this specific conversation's own private docs, if any.
+        scope_filter = Filter.by_property("conversation_id").is_none(True)
+        if conversation_id is not None:
+            scope_filter = scope_filter | Filter.by_property("conversation_id").equal(
+                conversation_id
+            )
+        return Filter.by_property("workspace_id").equal(workspace_id) & scope_filter
+
     async def search(
         self, workspace_id: str, conversation_id: str | None, query_vector: list[float], top_k: int
     ) -> list[dict[str, object]]:
         def _search() -> list[dict[str, object]]:
             collection = self._client.collections.get(self._collection_name)
-            # Retrieval scope: this workspace's shared docs (conversation_id is
-            # null) plus this specific conversation's own private docs, if any.
-            scope_filter = Filter.by_property("conversation_id").is_none(True)
-            if conversation_id is not None:
-                scope_filter = scope_filter | Filter.by_property("conversation_id").equal(
-                    conversation_id
-                )
-            filters = Filter.by_property("workspace_id").equal(workspace_id) & scope_filter
-
             response = collection.query.near_vector(
                 near_vector=query_vector,
                 limit=top_k,
-                filters=filters,
+                filters=self._scope_filter(workspace_id, conversation_id),
                 return_properties=["document_id", "text", "filename", "chunk_index"],
             )
-            return [obj.properties for obj in response.objects]
+            return [{**obj.properties, "id": str(obj.uuid)} for obj in response.objects]
+
+        return await asyncio.to_thread(_search)
+
+    async def bm25_search(
+        self, workspace_id: str, conversation_id: str | None, query_text: str, top_k: int
+    ) -> list[dict[str, object]]:
+        def _search() -> list[dict[str, object]]:
+            collection = self._client.collections.get(self._collection_name)
+            response = collection.query.bm25(
+                query=query_text,
+                limit=top_k,
+                filters=self._scope_filter(workspace_id, conversation_id),
+                return_properties=["document_id", "text", "filename", "chunk_index"],
+            )
+            return [{**obj.properties, "id": str(obj.uuid)} for obj in response.objects]
 
         return await asyncio.to_thread(_search)
 

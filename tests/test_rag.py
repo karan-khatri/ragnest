@@ -3,8 +3,17 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from app.core.config import get_settings
 from app.db.models import Message
-from app.services.rag import generate_conversation_title, stream_chat_response
+from app.services.rag import (
+    _COMPRESSION_SYSTEM_PROMPT,
+    _REWRITE_SYSTEM_PROMPT,
+    _compress_context,
+    _reciprocal_rank_fusion,
+    _rewrite_query,
+    generate_conversation_title,
+    stream_chat_response,
+)
 
 
 async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -> None:
@@ -13,12 +22,24 @@ async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -
 
     fake_vector_store = MagicMock()
     fake_vector_store.search = AsyncMock(
-        return_value=[{"filename": "resume.pdf", "text": "Karan has 5 years of Python experience"}]
+        return_value=[
+            {"id": "chunk-1", "filename": "resume.pdf", "text": "Karan has 5 years of Python experience"}
+        ]
     )
+    fake_vector_store.bm25_search = AsyncMock(return_value=[])
+
+    fake_reranker = MagicMock()
+    fake_reranker.rerank = AsyncMock(side_effect=lambda query, candidates: candidates)
 
     async def fake_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
-        assert messages[0]["role"] == "system"
-        assert "resume.pdf" in messages[0]["content"]
+        system_content = messages[0]["content"]
+        if system_content == _REWRITE_SYSTEM_PROMPT:
+            yield "What experience does Karan have?"
+            return
+        if system_content == _COMPRESSION_SYSTEM_PROMPT:
+            yield "[resume.pdf] Karan has 5 years of Python experience"
+            return
+        assert "resume.pdf" in system_content
         assert messages[-1] == {"role": "user", "content": "What experience does Karan have?"}
         yield "Karan "
         yield "has Python experience."
@@ -33,6 +54,7 @@ async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -
     with (
         patch("app.services.rag.get_embeddings", return_value=fake_embeddings),
         patch("app.services.rag.get_vector_store", return_value=fake_vector_store),
+        patch("app.services.rag.get_reranker", return_value=fake_reranker),
         patch("app.services.rag.get_llm_provider", return_value=fake_llm),
     ):
         chunks = [
@@ -43,8 +65,143 @@ async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -
         ]
 
     assert chunks == ["Karan ", "has Python experience."]
+    pool_size = get_settings().rag_candidate_pool_size
     fake_embeddings.embed.assert_awaited_once_with("What experience does Karan have?")
-    fake_vector_store.search.assert_awaited_once_with("workspace-1", "conversation-1", [0.1, 0.2], 5)
+    fake_vector_store.search.assert_awaited_once_with(
+        "workspace-1", "conversation-1", [0.1, 0.2], pool_size
+    )
+    fake_vector_store.bm25_search.assert_awaited_once_with(
+        "workspace-1", "conversation-1", "What experience does Karan have?", pool_size
+    )
+    fake_reranker.rerank.assert_awaited_once()
+
+
+async def test_stream_chat_response_uses_rewritten_query_for_retrieval_but_original_for_generation() -> (
+    None
+):
+    fake_embeddings = MagicMock()
+    fake_embeddings.embed = AsyncMock(return_value=[0.9, 0.9])
+
+    fake_vector_store = MagicMock()
+    fake_vector_store.search = AsyncMock(return_value=[])
+    fake_vector_store.bm25_search = AsyncMock(return_value=[])
+
+    fake_reranker = MagicMock()
+    fake_reranker.rerank = AsyncMock(return_value=[])
+
+    captured_final_messages: list[dict[str, str]] = []
+
+    async def fake_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+        system_content = messages[0]["content"]
+        if system_content == _REWRITE_SYSTEM_PROMPT:
+            yield "rewritten standalone query"
+            return
+        if system_content == _COMPRESSION_SYSTEM_PROMPT:
+            return
+        captured_final_messages.extend(messages)
+        yield "answer"
+
+    fake_llm = MagicMock()
+    fake_llm.stream_generate = fake_stream
+
+    with (
+        patch("app.services.rag.get_embeddings", return_value=fake_embeddings),
+        patch("app.services.rag.get_vector_store", return_value=fake_vector_store),
+        patch("app.services.rag.get_reranker", return_value=fake_reranker),
+        patch("app.services.rag.get_llm_provider", return_value=fake_llm),
+    ):
+        async for _ in stream_chat_response("workspace-1", "conversation-1", "original question", []):
+            pass
+
+    fake_embeddings.embed.assert_awaited_once_with("rewritten standalone query")
+    fake_vector_store.bm25_search.assert_awaited_once_with(
+        "workspace-1",
+        "conversation-1",
+        "rewritten standalone query",
+        get_settings().rag_candidate_pool_size,
+    )
+    assert captured_final_messages[-1] == {"role": "user", "content": "original question"}
+
+
+def test_reciprocal_rank_fusion_merges_and_dedupes_by_id() -> None:
+    vector_results = [
+        {"id": "a", "text": "vector-first"},
+        {"id": "b", "text": "vector-second"},
+    ]
+    bm25_results = [
+        {"id": "b", "text": "vector-second"},
+        {"id": "c", "text": "bm25-second"},
+    ]
+
+    merged = _reciprocal_rank_fusion(vector_results, bm25_results)
+
+    # "b" appears in both lists, so its fused score outranks items that only
+    # ever appeared in one list, and it's only present once (deduped).
+    assert [item["id"] for item in merged] == ["b", "a", "c"]
+    assert len(merged) == 3
+
+
+async def test_rewrite_query_falls_back_to_original_on_failure() -> None:
+    async def failing_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+        raise RuntimeError("llm unreachable")
+        yield  # pragma: no cover - unreachable, keeps this an async generator
+
+    fake_llm = MagicMock()
+    fake_llm.stream_generate = failing_stream
+
+    with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
+        rewritten = await _rewrite_query("original question", [])
+
+    assert rewritten == "original question"
+
+
+async def test_rewrite_query_falls_back_to_original_on_empty_output() -> None:
+    async def empty_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+        yield "   "
+
+    fake_llm = MagicMock()
+    fake_llm.stream_generate = empty_stream
+
+    with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
+        rewritten = await _rewrite_query("original question", [])
+
+    assert rewritten == "original question"
+
+
+async def test_compress_context_falls_back_to_raw_chunks_on_failure() -> None:
+    chunks = [{"filename": "a.pdf", "text": "some content"}]
+
+    async def failing_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+        raise RuntimeError("llm unreachable")
+        yield  # pragma: no cover
+
+    fake_llm = MagicMock()
+    fake_llm.stream_generate = failing_stream
+
+    with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
+        context = await _compress_context("question", chunks)
+
+    assert context == "[a.pdf] some content"
+
+
+async def test_compress_context_falls_back_to_raw_chunks_on_empty_output() -> None:
+    chunks = [{"filename": "a.pdf", "text": "some content"}]
+
+    async def empty_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+        yield ""
+
+    fake_llm = MagicMock()
+    fake_llm.stream_generate = empty_stream
+
+    with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
+        context = await _compress_context("question", chunks)
+
+    assert context == "[a.pdf] some content"
+
+
+async def test_compress_context_returns_empty_string_for_no_chunks() -> None:
+    context = await _compress_context("question", [])
+    assert context == ""
 
 
 async def test_generate_conversation_title_keeps_only_the_first_sentence() -> None:

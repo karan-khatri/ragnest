@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.migrations import run_migrations
+from app.services.reranker import get_reranker
 from app.services.sqs import get_queue
 from app.services.storage import get_storage
 from app.services.vector_store import get_vector_store
@@ -31,6 +32,9 @@ async def _bootstrap_infra() -> None:
     await asyncio.to_thread(queue.allow_s3_to_send_messages, storage.bucket_arn())
     await asyncio.to_thread(storage.put_bucket_notification, queue.queue_arn())
     await asyncio.to_thread(vector_store.ensure_schema)
+    # Loads (and on first run, downloads) the cross-encoder reranker model
+    # eagerly, so the first real chat request isn't the one stuck waiting on it.
+    await asyncio.to_thread(get_reranker)
 
 
 @asynccontextmanager
