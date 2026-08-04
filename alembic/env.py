@@ -16,8 +16,12 @@ config = context.config
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
+# disable_existing_loggers=False: fileConfig() defaults to True, which would
+# silently disable every app.* / rag_pipeline logger already configured by
+# the running app (see app/main.py's lifespan, which also re-applies its own
+# config after this runs, as belt-and-suspenders for the in-process case).
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Single source of truth for the connection string is Settings, not alembic.ini.
 config.set_main_option("sqlalchemy.url", get_settings().database_url)

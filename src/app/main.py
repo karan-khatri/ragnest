@@ -1,14 +1,17 @@
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+import jwt
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.security import decode_token
 from app.db.migrations import run_migrations
 from app.services.reranker import get_reranker
 from app.services.sqs import get_queue
@@ -17,6 +20,18 @@ from app.services.vector_store import get_vector_store
 from app.workers.pdf_worker import PDFIngestionWorker
 
 logger = logging.getLogger(__name__)
+
+
+def _caller_user_id(request: Request) -> str | None:
+    """Best-effort caller identification for the request log line only - not
+    an auth check (get_current_user still enforces that per-endpoint)."""
+    auth_header = request.headers.get("authorization", "")
+    if not auth_header.lower().startswith("bearer "):
+        return None
+    try:
+        return decode_token(auth_header[7:], expected_type="access")
+    except jwt.InvalidTokenError:
+        return None
 
 
 async def _bootstrap_infra() -> None:
@@ -37,10 +52,33 @@ async def _bootstrap_infra() -> None:
     await asyncio.to_thread(get_reranker)
 
 
+async def _log_requests(request: Request, call_next):  # type: ignore[no-untyped-def]
+    """Logs every single HTTP request/response - method, path, caller (if
+    identifiable from the bearer token), status, and duration. This is the
+    catch-all: any endpoint that doesn't have its own explicit logging is
+    still fully traceable through this line alone."""
+    start = time.perf_counter()
+    user_id = _caller_user_id(request)
+    response = None
+    try:
+        response = await call_next(request)
+        return response
+    finally:
+        duration_ms = (time.perf_counter() - start) * 1000
+        logger.info(
+            "%s %s -> %s (%.1fms) user=%s",
+            request.method,
+            request.url.path,
+            response.status_code if response is not None else "ERROR",
+            duration_ms,
+            user_id or "anonymous",
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.log_dir)
     try:
         await _bootstrap_infra()
     except Exception:
@@ -51,6 +89,14 @@ async def lifespan(app: FastAPI):
             settings.aws_endpoint_url,
             settings.weaviate_url,
         )
+    finally:
+        # Alembic's fileConfig() (inside run_migrations(), called from
+        # _bootstrap_infra() above) reconfigures the *root* logger from
+        # alembic.ini's own [logger_root] section - level=WARNING, a fresh
+        # console-only handler - discarding the handlers set up above. Re-apply
+        # our config last so it's what's actually in effect once the app starts
+        # serving requests, regardless of whether bootstrap succeeded.
+        configure_logging(settings.log_level, settings.log_dir)
 
     app.state.pdf_worker = PDFIngestionWorker()
     app.state.pdf_worker.start()
@@ -77,6 +123,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.middleware("http")(_log_requests)
     app.include_router(api_router, prefix=settings.api_v1_prefix)
     return app
 

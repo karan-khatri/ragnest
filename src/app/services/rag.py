@@ -1,16 +1,16 @@
 from __future__ import annotations
 
-import logging
 from collections.abc import AsyncIterator
 
 from app.core.config import get_settings
+from app.core.logging import get_rag_pipeline_logger
 from app.db.models import Message
 from app.services.embeddings import get_embeddings
 from app.services.llm import LLMProvider, get_llm_provider
 from app.services.reranker import get_reranker
 from app.services.vector_store import get_vector_store
 
-logger = logging.getLogger(__name__)
+logger = get_rag_pipeline_logger()
 
 _SYSTEM_PROMPT_TEMPLATE = (
     "You are a helpful assistant answering questions using the user's own documents. "
@@ -72,21 +72,35 @@ async def _rewrite_query(query: str, history: list[Message]) -> str:
     so follow-ups ("what about its pricing?") resolve correctly instead of
     embedding poorly in isolation. Never blocks retrieval: falls back to the
     original query on any failure or empty output."""
+    recent_history = history[-_REWRITE_HISTORY_TURNS:]
     messages: list[dict[str, str]] = [{"role": "system", "content": _REWRITE_SYSTEM_PROMPT}]
-    messages.extend(
-        {"role": message.role, "content": message.content}
-        for message in history[-_REWRITE_HISTORY_TURNS:]
-    )
+    messages.extend({"role": message.role, "content": message.content} for message in recent_history)
     messages.append({"role": "user", "content": f"Rewrite this question for search: {query}"})
+
+    logger.info(
+        "QUERY REWRITE request: original_query=%r history_turns_included=%d",
+        query,
+        len(recent_history),
+    )
+    logger.debug("QUERY REWRITE messages sent to LLM: %r", messages)
 
     try:
         rewritten = await _collect(get_llm_provider(), messages)
-    except Exception:
-        logger.exception("Query rewrite failed, falling back to the original query")
+    except Exception as exc:
+        logger.warning(
+            "QUERY REWRITE failed (%s: %s) - falling back to the original query", type(exc).__name__, exc
+        )
         return query
 
+    logger.debug("QUERY REWRITE raw LLM output: %r", rewritten)
     rewritten = rewritten.strip().strip('"')
-    return rewritten or query
+
+    if not rewritten:
+        logger.warning("QUERY REWRITE returned empty output - falling back to the original query")
+        return query
+
+    logger.info("QUERY REWRITE result: %r -> %r", query, rewritten)
+    return rewritten
 
 
 def _reciprocal_rank_fusion(
@@ -100,13 +114,34 @@ def _reciprocal_rank_fusion(
     each other."""
     scores: dict[str, float] = {}
     items: dict[str, dict[str, object]] = {}
-    for results in (vector_results, bm25_results):
+    sources: dict[str, list[str]] = {}
+    for label, results in (("vector", vector_results), ("bm25", bm25_results)):
         for rank, item in enumerate(results):
             item_id = str(item["id"])
-            scores[item_id] = scores.get(item_id, 0.0) + 1.0 / (k + rank + 1)
+            contribution = 1.0 / (k + rank + 1)
+            scores[item_id] = scores.get(item_id, 0.0) + contribution
             items.setdefault(item_id, item)
+            sources.setdefault(item_id, []).append(f"{label}#{rank}(+{contribution:.5f})")
 
     ranked_ids = sorted(scores, key=lambda item_id: scores[item_id], reverse=True)
+
+    logger.info(
+        "MERGE (RRF) request: vector_count=%d bm25_count=%d -> merged_count=%d (k=%d)",
+        len(vector_results),
+        len(bm25_results),
+        len(ranked_ids),
+        k,
+    )
+    for rank, item_id in enumerate(ranked_ids):
+        logger.debug(
+            "MERGE (RRF) result #%d id=%s fused_score=%.6f sources=%s text=%r",
+            rank,
+            item_id,
+            scores[item_id],
+            sources[item_id],
+            items[item_id].get("text"),
+        )
+
     return [items[item_id] for item_id in ranked_ids]
 
 
@@ -115,12 +150,16 @@ async def _compress_context(query: str, chunks: list[dict[str, object]]) -> str:
     batched LLM call, to cut noise before it reaches the answering LLM. Falls
     back to the raw concatenated chunks (the pre-compression behavior) if
     compression fails or returns nothing usable."""
+    logger.info("CONTEXT COMPRESSION request: query=%r chunk_count=%d", query, len(chunks))
+
     if not chunks:
+        logger.info("CONTEXT COMPRESSION skipped: no chunks")
         return ""
 
     raw_context = "\n\n".join(
         f"[{chunk.get('filename', 'unknown')}] {chunk.get('text', '')}" for chunk in chunks
     )
+    logger.debug("CONTEXT COMPRESSION raw context (pre-compression): %r", raw_context)
 
     messages = [
         {"role": "system", "content": _COMPRESSION_SYSTEM_PROMPT},
@@ -128,12 +167,23 @@ async def _compress_context(query: str, chunks: list[dict[str, object]]) -> str:
     ]
     try:
         compressed = await _collect(get_llm_provider(), messages)
-    except Exception:
-        logger.exception("Context compression failed, falling back to raw chunks")
+    except Exception as exc:
+        logger.warning(
+            "CONTEXT COMPRESSION failed (%s: %s) - falling back to raw chunks", type(exc).__name__, exc
+        )
         return raw_context
 
+    logger.debug("CONTEXT COMPRESSION raw LLM output: %r", compressed)
     compressed = compressed.strip()
-    return compressed if compressed else raw_context
+
+    if not compressed:
+        logger.warning("CONTEXT COMPRESSION returned empty output - falling back to raw chunks")
+        return raw_context
+
+    logger.info(
+        "CONTEXT COMPRESSION result: %d chars -> %d chars", len(raw_context), len(compressed)
+    )
+    return compressed
 
 
 async def stream_chat_response(
@@ -141,10 +191,26 @@ async def stream_chat_response(
 ) -> AsyncIterator[str]:
     settings = get_settings()
 
-    rewritten_query = await _rewrite_query(query, history)
-    logger.info("Rewrote query %r -> %r", query, rewritten_query)
+    logger.info(
+        "PIPELINE START workspace_id=%s conversation_id=%s query=%r history_length=%d",
+        workspace_id,
+        conversation_id,
+        query,
+        len(history),
+    )
+    logger.debug(
+        "PIPELINE START history: %s",
+        [{"role": m.role, "content": m.content} for m in history],
+    )
 
+    rewritten_query = await _rewrite_query(query, history)
+
+    logger.info("EMBEDDING request: text=%r", rewritten_query)
     query_vector = await get_embeddings().embed(rewritten_query)
+    logger.info(
+        "EMBEDDING result: dim=%d preview=%s", len(query_vector), query_vector[:5]
+    )
+
     vector_results = await get_vector_store().search(
         workspace_id, conversation_id, query_vector, settings.rag_candidate_pool_size
     )
@@ -152,20 +218,19 @@ async def stream_chat_response(
         workspace_id, conversation_id, rewritten_query, settings.rag_candidate_pool_size
     )
     merged = _reciprocal_rank_fusion(vector_results, bm25_results)
-    logger.info(
-        "Retrieved %d vector + %d BM25 candidates -> %d merged",
-        len(vector_results),
-        len(bm25_results),
-        len(merged),
-    )
 
     reranked = await get_reranker().rerank(rewritten_query, merged)
     top_chunks = reranked[: settings.rag_top_k]
+    logger.info(
+        "TOP-K SELECTION: keeping %d of %d reranked candidates: %s",
+        len(top_chunks),
+        len(reranked),
+        [chunk.get("id") for chunk in top_chunks],
+    )
 
     # Compression judges relevance against the user's actual question, not the
     # retrieval-only rewritten one.
     context = await _compress_context(query, top_chunks)
-    logger.info("Compressed context to %d characters from %d chunks", len(context), len(top_chunks))
 
     messages: list[dict[str, str]] = [
         {
@@ -178,8 +243,17 @@ async def stream_chat_response(
     messages.extend({"role": message.role, "content": message.content} for message in history)
     messages.append({"role": "user", "content": query})
 
+    logger.info("FINAL GENERATION request: message_count=%d", len(messages))
+    logger.debug("FINAL GENERATION messages sent to LLM: %r", messages)
+
+    answer = ""
     async for piece in get_llm_provider().stream_generate(messages):
+        answer += piece
         yield piece
+
+    logger.info("FINAL GENERATION result: %d chars", len(answer))
+    logger.debug("FINAL GENERATION answer: %r", answer)
+    logger.info("PIPELINE END conversation_id=%s", conversation_id)
 
 
 async def generate_conversation_title(query: str, answer: str) -> str:
@@ -189,5 +263,9 @@ async def generate_conversation_title(query: str, answer: str) -> str:
         {"role": "system", "content": _TITLE_SYSTEM_PROMPT},
         {"role": "user", "content": f"User: {query}\nAssistant: {answer}"},
     ]
+    logger.info("TITLE GENERATION request: query=%r answer_length=%d", query, len(answer))
     title = await _collect(get_llm_provider(), messages)
-    return _first_sentence(title)
+    logger.debug("TITLE GENERATION raw LLM output: %r", title)
+    result = _first_sentence(title)
+    logger.info("TITLE GENERATION result: %r", result)
+    return result

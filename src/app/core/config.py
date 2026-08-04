@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     app_debug: bool = True
     api_v1_prefix: str = "/api/v1"
     log_level: str = "INFO"
+    log_dir: str = "logs"
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/ragnest"
 
     aws_endpoint_url: str = "http://localhost:4566"

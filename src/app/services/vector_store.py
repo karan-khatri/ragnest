@@ -6,9 +6,12 @@ from urllib.parse import urlparse
 
 import weaviate
 from weaviate.classes.config import Configure, DataType, Property
-from weaviate.classes.query import Filter
+from weaviate.classes.query import Filter, MetadataQuery
 
 from app.core.config import get_settings
+from app.core.logging import get_rag_pipeline_logger
+
+logger = get_rag_pipeline_logger()
 
 
 def _parse_http_url(url: str) -> tuple[str, int]:
@@ -103,6 +106,16 @@ class WeaviateStore:
     async def search(
         self, workspace_id: str, conversation_id: str | None, query_vector: list[float], top_k: int
     ) -> list[dict[str, object]]:
+        logger.info(
+            "VECTOR SEARCH request: workspace_id=%s conversation_id=%s top_k=%d "
+            "vector_dim=%d vector_preview=%s",
+            workspace_id,
+            conversation_id,
+            top_k,
+            len(query_vector),
+            query_vector[:5],
+        )
+
         def _search() -> list[dict[str, object]]:
             collection = self._client.collections.get(self._collection_name)
             response = collection.query.near_vector(
@@ -110,14 +123,44 @@ class WeaviateStore:
                 limit=top_k,
                 filters=self._scope_filter(workspace_id, conversation_id),
                 return_properties=["document_id", "text", "filename", "chunk_index"],
+                return_metadata=MetadataQuery(distance=True),
             )
-            return [{**obj.properties, "id": str(obj.uuid)} for obj in response.objects]
+            return [
+                {
+                    **obj.properties,
+                    "id": str(obj.uuid),
+                    "distance": obj.metadata.distance,
+                }
+                for obj in response.objects
+            ]
 
-        return await asyncio.to_thread(_search)
+        results = await asyncio.to_thread(_search)
+        logger.info("VECTOR SEARCH returned %d results", len(results))
+        for rank, item in enumerate(results):
+            logger.debug(
+                "VECTOR SEARCH result #%d id=%s distance=%s document_id=%s filename=%s "
+                "chunk_index=%s text=%r",
+                rank,
+                item.get("id"),
+                item.get("distance"),
+                item.get("document_id"),
+                item.get("filename"),
+                item.get("chunk_index"),
+                item.get("text"),
+            )
+        return results
 
     async def bm25_search(
         self, workspace_id: str, conversation_id: str | None, query_text: str, top_k: int
     ) -> list[dict[str, object]]:
+        logger.info(
+            "BM25 SEARCH request: workspace_id=%s conversation_id=%s top_k=%d query=%r",
+            workspace_id,
+            conversation_id,
+            top_k,
+            query_text,
+        )
+
         def _search() -> list[dict[str, object]]:
             collection = self._client.collections.get(self._collection_name)
             response = collection.query.bm25(
@@ -125,10 +168,32 @@ class WeaviateStore:
                 limit=top_k,
                 filters=self._scope_filter(workspace_id, conversation_id),
                 return_properties=["document_id", "text", "filename", "chunk_index"],
+                return_metadata=MetadataQuery(score=True),
             )
-            return [{**obj.properties, "id": str(obj.uuid)} for obj in response.objects]
+            return [
+                {
+                    **obj.properties,
+                    "id": str(obj.uuid),
+                    "score": obj.metadata.score,
+                }
+                for obj in response.objects
+            ]
 
-        return await asyncio.to_thread(_search)
+        results = await asyncio.to_thread(_search)
+        logger.info("BM25 SEARCH returned %d results", len(results))
+        for rank, item in enumerate(results):
+            logger.debug(
+                "BM25 SEARCH result #%d id=%s score=%s document_id=%s filename=%s "
+                "chunk_index=%s text=%r",
+                rank,
+                item.get("id"),
+                item.get("score"),
+                item.get("document_id"),
+                item.get("filename"),
+                item.get("chunk_index"),
+                item.get("text"),
+            )
+        return results
 
     def close(self) -> None:
         self._client.close()

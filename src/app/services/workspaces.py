@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 
 from sqlalchemy import func, select
@@ -7,6 +8,8 @@ from sqlalchemy import func, select
 from app.core.exceptions import ServiceError
 from app.db.models import User, Workspace, WorkspaceMembership
 from app.db.session import async_session_factory
+
+logger = logging.getLogger(__name__)
 
 
 async def create_workspace(name: str, owner_user_id: str) -> Workspace:
@@ -19,6 +22,9 @@ async def create_workspace(name: str, owner_user_id: str) -> Workspace:
         session.add(membership)
         await session.commit()
         await session.refresh(workspace)
+    logger.info(
+        "Workspace created: id=%s name=%r owner_user_id=%s", workspace.id, name, owner_user_id
+    )
     return workspace
 
 
@@ -84,6 +90,9 @@ async def add_member(workspace_id: str, email: str, role: str = "member") -> Wor
         user_result = await session.execute(select(User).where(User.email == email))
         user = user_result.scalar_one_or_none()
         if user is None:
+            logger.warning(
+                "Add member failed: no user with email %s (workspace_id=%s)", email, workspace_id
+            )
             raise ServiceError("No user with that email", status_code=404)
 
         existing = await session.execute(
@@ -93,6 +102,9 @@ async def add_member(workspace_id: str, email: str, role: str = "member") -> Wor
             )
         )
         if existing.scalar_one_or_none() is not None:
+            logger.warning(
+                "Add member failed: user %s already a member of workspace_id=%s", email, workspace_id
+            )
             raise ServiceError("User is already a member of this workspace", status_code=409)
 
         membership = WorkspaceMembership(
@@ -101,6 +113,9 @@ async def add_member(workspace_id: str, email: str, role: str = "member") -> Wor
         session.add(membership)
         await session.commit()
         await session.refresh(membership)
+    logger.info(
+        "Member added: workspace_id=%s user_id=%s email=%s role=%s", workspace_id, user.id, email, role
+    )
     return membership
 
 
@@ -114,6 +129,10 @@ async def remove_member(workspace_id: str, user_id: str) -> None:
         )
         membership = result.scalar_one_or_none()
         if membership is None:
+            logger.info(
+                "Remove member no-op: user_id=%s not a member of workspace_id=%s", user_id, workspace_id
+            )
             return
         await session.delete(membership)
         await session.commit()
+    logger.info("Member removed: workspace_id=%s user_id=%s", workspace_id, user_id)

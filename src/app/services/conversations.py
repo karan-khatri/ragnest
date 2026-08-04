@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 import uuid
 
 from sqlalchemy import select
 
 from app.db.models import Conversation, Message
 from app.db.session import async_session_factory
+
+logger = logging.getLogger(__name__)
 
 
 async def create_conversation(user_id: str, workspace_id: str) -> Conversation:
@@ -14,6 +17,12 @@ async def create_conversation(user_id: str, workspace_id: str) -> Conversation:
         session.add(conversation)
         await session.commit()
         await session.refresh(conversation)
+    logger.info(
+        "Conversation created: id=%s user_id=%s workspace_id=%s",
+        conversation.id,
+        user_id,
+        workspace_id,
+    )
     return conversation
 
 
@@ -41,6 +50,13 @@ async def add_message(conversation_id: str, role: str, content: str) -> Message:
         session.add(message)
         await session.commit()
         await session.refresh(message)
+    logger.info(
+        "Message added: id=%s conversation_id=%s role=%s content_length=%d",
+        message.id,
+        conversation_id,
+        role,
+        len(content),
+    )
     return message
 
 
@@ -58,6 +74,8 @@ async def update_title(conversation_id: str, title: str) -> None:
     async with async_session_factory() as session:
         conversation = await session.get(Conversation, conversation_id)
         if conversation is None:
+            logger.warning("Title update no-op: no conversation with id=%s", conversation_id)
             return
         conversation.title = title
         await session.commit()
+    logger.info("Conversation title updated: id=%s title=%r", conversation_id, title)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 
 from sqlalchemy import select
@@ -7,6 +8,8 @@ from sqlalchemy import select
 from app.db.models import Document
 from app.db.session import async_session_factory
 from app.services.workspaces import is_member
+
+logger = logging.getLogger(__name__)
 
 
 async def create_document(
@@ -29,6 +32,14 @@ async def create_document(
         session.add(document)
         await session.commit()
         await session.refresh(document)
+    logger.info(
+        "Document created: id=%s filename=%r user_id=%s workspace_id=%s conversation_id=%s",
+        document_id,
+        original_filename,
+        user_id,
+        workspace_id,
+        conversation_id,
+    )
     return document
 
 
@@ -72,6 +83,7 @@ async def update_status(
     async with async_session_factory() as session:
         document = await session.get(Document, document_id)
         if document is None:
+            logger.warning("Status update no-op: no document with id=%s", document_id)
             return
         document.status = status
         if error_message is not None:
@@ -79,6 +91,13 @@ async def update_status(
         if chunk_count is not None:
             document.chunk_count = chunk_count
         await session.commit()
+    logger.info(
+        "Document status updated: id=%s status=%s chunk_count=%s error_message=%r",
+        document_id,
+        status,
+        chunk_count,
+        error_message,
+    )
 
 
 def document_id_from_key(s3_key: str) -> str:

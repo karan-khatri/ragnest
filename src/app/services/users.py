@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from sqlalchemy import select
 
 from app.core.exceptions import ServiceError
@@ -7,9 +9,12 @@ from app.core.security import hash_password, verify_password
 from app.db.models import User
 from app.db.session import async_session_factory
 
+logger = logging.getLogger(__name__)
+
 
 async def create_user(email: str, password: str) -> User:
     if await get_user_by_email(email) is not None:
+        logger.warning("Registration rejected: email %s already registered", email)
         raise ServiceError("Email already registered", status_code=409)
 
     user = User(email=email, hashed_password=hash_password(password))
@@ -17,6 +22,7 @@ async def create_user(email: str, password: str) -> User:
         session.add(user)
         await session.commit()
         await session.refresh(user)
+    logger.info("User registered: id=%s email=%s", user.id, email)
     return user
 
 
@@ -33,10 +39,16 @@ async def get_user_by_id(user_id: str) -> User | None:
 
 async def authenticate_user(email: str, password: str) -> User | None:
     user = await get_user_by_email(email)
-    if user is None or not user.is_active:
+    if user is None:
+        logger.warning("Login failed: no user with email %s", email)
+        return None
+    if not user.is_active:
+        logger.warning("Login failed: user %s (id=%s) is deactivated", email, user.id)
         return None
     if not verify_password(password, user.hashed_password):
+        logger.warning("Login failed: wrong password for user %s (id=%s)", email, user.id)
         return None
+    logger.info("Login succeeded: id=%s email=%s", user.id, email)
     return user
 
 
@@ -50,6 +62,7 @@ async def update_user(user_id: str, role: str | None = None, is_active: bool | N
     async with async_session_factory() as session:
         user = await session.get(User, user_id)
         if user is None:
+            logger.warning("Admin update failed: no user with id=%s", user_id)
             raise ServiceError("User not found", status_code=404)
         if role is not None:
             user.role = role
@@ -57,4 +70,7 @@ async def update_user(user_id: str, role: str | None = None, is_active: bool | N
             user.is_active = is_active
         await session.commit()
         await session.refresh(user)
+    logger.info(
+        "Admin updated user id=%s email=%s role=%s is_active=%s", user_id, user.email, role, is_active
+    )
     return user
