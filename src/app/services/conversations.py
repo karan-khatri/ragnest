@@ -52,3 +52,12 @@ async def get_messages(conversation_id: str) -> list[Message]:
             .order_by(Message.created_at.asc())
         )
         return list(result.scalars().all())
+
+
+async def update_title(conversation_id: str, title: str) -> None:
+    async with async_session_factory() as session:
+        conversation = await session.get(Conversation, conversation_id)
+        if conversation is None:
+            return
+        conversation.title = title
+        await session.commit()

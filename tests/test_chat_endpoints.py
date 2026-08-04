@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -80,9 +80,12 @@ def test_send_message_streams_response_and_persists_assistant_message() -> None:
         yield "Hello "
         yield "world"
 
-    with patch(
-        "app.api.v1.endpoints.chat.stream_chat_response",
-        fake_stream_chat_response,
+    with (
+        patch("app.api.v1.endpoints.chat.stream_chat_response", fake_stream_chat_response),
+        patch(
+            "app.api.v1.endpoints.chat.generate_conversation_title",
+            AsyncMock(return_value="A friendly hello"),
+        ),
     ):
         response = client.post(
             f"/api/v1/conversations/{conversation_id}/messages",
@@ -102,3 +105,43 @@ def test_send_message_streams_response_and_persists_assistant_message() -> None:
     assert detail["messages"][0]["content"] == "Hi there"
     assert detail["messages"][1]["role"] == "assistant"
     assert detail["messages"][1]["content"] == "Hello world"
+
+
+def test_first_exchange_sets_title_but_second_exchange_does_not_overwrite_it() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "titleuser@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=headers
+    ).json()["data"]["id"]
+
+    async def fake_stream_chat_response(
+        workspace_id: str, conversation_id: str, query: str, history: list[object]
+    ) -> AsyncIterator[str]:
+        yield "some answer"
+
+    fake_title = AsyncMock(return_value="A one sentence summary")
+
+    with (
+        patch("app.api.v1.endpoints.chat.stream_chat_response", fake_stream_chat_response),
+        patch("app.api.v1.endpoints.chat.generate_conversation_title", fake_title),
+    ):
+        client.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            json={"content": "first question"},
+            headers=headers,
+        )
+        fake_title.assert_awaited_once_with("first question", "some answer")
+
+        client.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            json={"content": "second question"},
+            headers=headers,
+        )
+        # Still only called once - the title is set on the first exchange only.
+        fake_title.assert_awaited_once()
+
+    detail = client.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()["data"]
+    assert detail["title"] == "A one sentence summary"

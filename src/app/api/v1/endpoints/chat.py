@@ -25,8 +25,9 @@ from app.services.conversations import (
     get_conversation_for_user,
     get_messages,
     list_conversations_for_user,
+    update_title,
 )
-from app.services.rag import stream_chat_response
+from app.services.rag import generate_conversation_title, stream_chat_response
 from app.services.workspaces import is_member
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,7 @@ async def send_message(
         raise ServiceError("Conversation not found", status_code=404)
 
     history = await get_messages(conversation_id)
+    is_first_exchange = conversation.title is None
     await add_message(conversation_id, "user", payload.content)
 
     async def event_stream() -> AsyncIterator[str]:
@@ -119,6 +121,17 @@ async def send_message(
         finally:
             if collected:
                 await add_message(conversation_id, "assistant", collected)
+                if is_first_exchange:
+                    # Best-effort: a title-generation failure must never break
+                    # the actual chat response.
+                    try:
+                        title = await generate_conversation_title(payload.content, collected)
+                        if title:
+                            await update_title(conversation_id, title)
+                    except Exception:
+                        logger.exception(
+                            "Failed to generate title for conversation %s", conversation_id
+                        )
             yield "data: [DONE]\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
