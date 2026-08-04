@@ -3,6 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
 from app.core.config import get_settings
@@ -25,6 +26,7 @@ async def _bootstrap_infra() -> None:
     vector_store = get_vector_store()
 
     await asyncio.to_thread(storage.ensure_bucket)
+    await asyncio.to_thread(storage.put_bucket_cors)
     await asyncio.to_thread(queue.ensure_queue)
     await asyncio.to_thread(queue.allow_s3_to_send_messages, storage.bucket_arn())
     await asyncio.to_thread(storage.put_bucket_notification, queue.queue_arn())
@@ -61,6 +63,16 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     register_exception_handlers(app)
+    # Auth uses a Bearer header (not cookies), so allow_credentials stays False —
+    # that's also what makes allow_origins=["*"] valid per the CORS spec/browsers,
+    # which otherwise reject a wildcard origin combined with credentialed requests.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     app.include_router(api_router, prefix=settings.api_v1_prefix)
     return app
 

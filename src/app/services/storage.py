@@ -35,6 +35,26 @@ class S3Storage:
     def bucket_arn(self) -> str:
         return f"arn:aws:s3:::{self._bucket}"
 
+    def put_bucket_cors(self) -> None:
+        # The presigned POST upload goes directly from the browser to S3, never
+        # through the FastAPI app, so the app's CORSMiddleware has no effect on
+        # it - the bucket needs its own CORS rule or the browser blocks the
+        # upload response before JS ever sees it.
+        self._client.put_bucket_cors(
+            Bucket=self._bucket,
+            CORSConfiguration={
+                "CORSRules": [
+                    {
+                        "AllowedOrigins": ["*"],
+                        "AllowedMethods": ["GET", "PUT", "POST", "HEAD"],
+                        "AllowedHeaders": ["*"],
+                        "ExposeHeaders": ["ETag"],
+                        "MaxAgeSeconds": 3000,
+                    }
+                ]
+            },
+        )
+
     def put_bucket_notification(self, queue_arn: str) -> None:
         self._client.put_bucket_notification_configuration(
             Bucket=self._bucket,
