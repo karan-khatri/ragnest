@@ -7,10 +7,9 @@ import logging
 from typing import Any
 from urllib.parse import unquote_plus
 
-from app.core.config import get_settings
-from app.services.chunking import chunk_text
+from app.services.chunking import get_chunker
 from app.services.documents import document_id_from_key, get_document, update_status
-from app.services.embeddings import EmbeddingError, OllamaEmbeddings, get_embeddings
+from app.services.embeddings import EmbeddingError, EmbeddingProvider, get_embeddings
 from app.services.pdf_extraction import extract_text, is_valid_pdf
 from app.services.sqs import get_queue
 from app.services.storage import get_storage
@@ -18,10 +17,11 @@ from app.services.vector_store import get_vector_store
 
 logger = logging.getLogger(__name__)
 
-# chunk_text splits by characters, but the embedding model's context limit is
-# in tokens - dense/garbled text (OCR artifacts, non-Latin scripts, broken PDF
-# font mappings) can pack far more tokens per character than typical English,
-# so a character-bounded chunk can still overflow the model's context window.
+# Chunkers bound chunk size by characters, but the embedding model's context
+# limit is in tokens - dense/garbled text (OCR artifacts, non-Latin scripts,
+# broken PDF font mappings) can pack far more tokens per character than
+# typical English, so a character-bounded chunk can still overflow the
+# model's context window.
 _MAX_CHUNK_SPLIT_DEPTH = 3
 _MIN_SPLITTABLE_CHUNK_LENGTH = 50
 
@@ -82,7 +82,7 @@ class PDFIngestionWorker:
 
     async def _embed_chunk(
         self,
-        embeddings_client: OllamaEmbeddings,
+        embeddings_client: EmbeddingProvider,
         text: str,
         document_id: str,
         depth: int = 0,
@@ -107,7 +107,6 @@ class PDFIngestionWorker:
             return []
 
     async def _process_record(self, record: dict[str, Any]) -> None:
-        settings = get_settings()
         storage = get_storage()
         key = unquote_plus(record["s3"]["object"]["key"])
         document_id = document_id_from_key(key)
@@ -135,7 +134,7 @@ class PDFIngestionWorker:
                 raise ValueError(f"No document record found for {document_id}")
 
             text = extract_text(pdf_bytes)
-            chunks = chunk_text(text, settings.chunk_size, settings.chunk_overlap)
+            chunks = await get_chunker().chunk(text)
             if not chunks:
                 raise ValueError("No extractable text found in PDF")
 

@@ -30,6 +30,12 @@ def _s3_event_record(key: str) -> dict[str, Any]:
     return {"s3": {"bucket": {"name": "ragnest-files"}, "object": {"key": key}}}
 
 
+def _fake_chunker(chunks: list[str]) -> MagicMock:
+    chunker = MagicMock()
+    chunker.chunk = AsyncMock(return_value=chunks)
+    return chunker
+
+
 async def test_process_record_valid_pdf_completes_and_upserts() -> None:
     document_id = "doc-123"
     key = f"uploads/{document_id}/sample.pdf"
@@ -179,8 +185,11 @@ async def test_process_record_skips_an_unembeddable_chunk_but_completes_with_the
             AsyncMock(return_value=_fake_document(document_id)),
         ),
         patch("app.workers.pdf_worker.update_status", fake_update_status),
-        patch("app.workers.pdf_worker.chunk_text", return_value=["good chunk", "bad chunk"]),
-        patch("app.workers.pdf_worker.extract_text", return_value="irrelevant, chunk_text is mocked"),
+        patch(
+            "app.workers.pdf_worker.get_chunker",
+            return_value=_fake_chunker(["good chunk", "bad chunk"]),
+        ),
+        patch("app.workers.pdf_worker.extract_text", return_value="irrelevant, the chunker is mocked"),
     ):
         await worker._process_record(_s3_event_record(key))
 
@@ -215,8 +224,8 @@ async def test_process_record_fails_document_when_every_chunk_is_unembeddable() 
             AsyncMock(return_value=_fake_document(document_id)),
         ),
         patch("app.workers.pdf_worker.update_status", fake_update_status),
-        patch("app.workers.pdf_worker.chunk_text", return_value=["bad chunk"]),
-        patch("app.workers.pdf_worker.extract_text", return_value="irrelevant, chunk_text is mocked"),
+        patch("app.workers.pdf_worker.get_chunker", return_value=_fake_chunker(["bad chunk"])),
+        patch("app.workers.pdf_worker.extract_text", return_value="irrelevant, the chunker is mocked"),
     ):
         await worker._process_record(_s3_event_record(key))
 

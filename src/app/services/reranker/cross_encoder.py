@@ -2,17 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import time
-from functools import lru_cache
 
 from sentence_transformers import CrossEncoder
 
 from app.core.config import get_settings
 from app.core.logging import get_rag_pipeline_logger
+from app.services.reranker.base import RerankerProvider
 
 logger = get_rag_pipeline_logger()
 
 
-class CrossEncoderReranker:
+class CrossEncoderReranker(RerankerProvider):
     def __init__(self) -> None:
         settings = get_settings()
         self._model_name = settings.rag_reranker_model
@@ -52,8 +52,3 @@ class CrossEncoderReranker:
         ranked = await asyncio.to_thread(_rerank)
         logger.info("RERANK sorted order (highest first): %s", [item.get("id") for item in ranked])
         return ranked
-
-
-@lru_cache
-def get_reranker() -> CrossEncoderReranker:
-    return CrossEncoderReranker()

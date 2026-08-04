@@ -90,6 +90,16 @@ class WeaviateStore:
                         },
                         vector=vector,
                     )
+            # collection.batch.dynamic() doesn't raise on a failed insert (e.g.
+            # a vector-dimension mismatch against the collection's existing
+            # index, from a mid-flight embedding_provider change) - without
+            # this check the caller would report the document "completed"
+            # while nothing was actually stored.
+            if collection.batch.failed_objects:
+                raise RuntimeError(
+                    f"{len(collection.batch.failed_objects)} of {len(chunks)} chunk(s) failed to "
+                    f"store: {collection.batch.failed_objects[0].message}"
+                )
 
         await asyncio.to_thread(_upsert)
 

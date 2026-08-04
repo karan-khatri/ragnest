@@ -1,20 +1,14 @@
 from __future__ import annotations
 
 import contextlib
-from functools import lru_cache
 
 import httpx
 
 from app.core.config import get_settings
+from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
 
 
-class EmbeddingError(Exception):
-    """Raised when Ollama rejects or fails on a specific input. Carries
-    Ollama's own error detail, since httpx's raise_for_status() discards the
-    response body and only reports the generic status line."""
-
-
-class OllamaEmbeddings:
+class OllamaEmbeddings(EmbeddingProvider):
     def __init__(self) -> None:
         settings = get_settings()
         self._model = settings.ollama_embedding_model
@@ -35,8 +29,3 @@ class OllamaEmbeddings:
 
     async def close(self) -> None:
         await self._client.aclose()
-
-
-@lru_cache
-def get_embeddings() -> OllamaEmbeddings:
-    return OllamaEmbeddings()

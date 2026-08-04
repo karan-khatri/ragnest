@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     pdf_max_upload_mb: int = 50
     chunk_size: int = 1000
     chunk_overlap: int = 200
+    chunking_strategy: str = "char"  # "char" | "semantic"
+    semantic_chunk_similarity_threshold: float = 0.6
+
+    embedding_provider: str = "ollama"  # "ollama" | "sentence_transformers"
+    st_embedding_model: str = "BAAI/bge-base-en-v1.5"
+
+    reranker_provider: str = "cross_encoder"  # "cross_encoder" | "none"
 
     jwt_secret_key: str = "insecure-dev-secret-change-me-in-any-real-deployment"
     jwt_algorithm: str = "HS256"
