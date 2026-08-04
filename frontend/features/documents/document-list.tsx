@@ -1,0 +1,87 @@
+"use client"
+
+import Link from "next/link"
+import { FileText } from "lucide-react"
+
+import { Skeleton } from "@/components/ui/skeleton"
+import { useWorkspaceStore } from "@/features/workspaces/store"
+import { formatRelativeTime } from "@/lib/utils"
+
+import { type DocumentStatus, useDocuments } from "./api"
+import { DocumentStatusBadge } from "./status-badge"
+
+export function DocumentList() {
+  const activeWorkspaceId = useWorkspaceStore((state) => state.activeWorkspaceId)
+  const { data: documents, isLoading, error } = useDocuments(activeWorkspaceId)
+
+  if (isLoading) {
+    return (
+      <div className="flex flex-col gap-2 p-6">
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-12 w-full" />
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="p-6">
+        <p className="text-sm text-destructive">
+          {error instanceof Error ? error.message : "Could not load documents."}
+        </p>
+      </div>
+    )
+  }
+
+  if (!documents || documents.length === 0) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center px-6 py-20 text-center">
+        <FileText className="mb-3 size-8 text-muted-foreground/50" aria-hidden="true" />
+        <p className="text-lg font-medium text-foreground">No documents yet</p>
+        <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+          Upload a PDF to start building your knowledge base.
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="overflow-x-auto p-6">
+      <table className="w-full border-collapse text-sm">
+        <thead>
+          <tr className="border-b border-border text-left text-xs text-muted-foreground uppercase">
+            <th className="pb-2 font-medium">Name</th>
+            <th className="pb-2 font-medium">Status</th>
+            <th className="pb-2 font-medium">Uploaded</th>
+          </tr>
+        </thead>
+        <tbody>
+          {documents.map((document) => (
+            <DocumentRow key={document.id} document={document} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function DocumentRow({ document }: { document: DocumentStatus }) {
+  return (
+    <tr className="border-b border-border/60 last:border-0">
+      <td className="py-3 pr-4">
+        <Link
+          href={`/documents/${document.id}`}
+          className="flex items-center gap-2 font-medium text-foreground hover:underline"
+        >
+          <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="truncate">{document.original_filename}</span>
+        </Link>
+      </td>
+      <td className="py-3 pr-4">
+        <DocumentStatusBadge status={document.status} />
+      </td>
+      <td className="py-3 text-muted-foreground">{formatRelativeTime(document.created_at)}</td>
+    </tr>
+  )
+}

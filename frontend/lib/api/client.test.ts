@@ -1,0 +1,100 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import { useAuthStore } from "@/features/auth/store"
+
+import { api } from "./client"
+
+function normalizeRequest(input: RequestInfo | URL, init?: RequestInit): Request {
+  return input instanceof Request ? input : new Request(input, init)
+}
+
+describe("api client auth middleware", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    useAuthStore.setState({ accessToken: "expired-token", user: null, status: "authenticated" })
+    localStorage.setItem("ragnest.refreshToken", "old-refresh-token")
+  })
+
+  it("retries exactly once with a refreshed token after a 401", async () => {
+    let meCallCount = 0
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = normalizeRequest(input, init)
+
+      if (request.url.includes("/auth/refresh")) {
+        return new Response(
+          JSON.stringify({
+            access_token: "fresh-token",
+            refresh_token: "fresh-refresh-token",
+            token_type: "bearer",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )
+      }
+
+      if (request.url.includes("/auth/me")) {
+        meCallCount += 1
+        if (request.headers.get("Authorization") === "Bearer fresh-token") {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              message: "ok",
+              data: { id: "1", email: "a@example.com", role: "user", created_at: "2024-01-01T00:00:00Z" },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          )
+        }
+        return new Response(
+          JSON.stringify({ success: false, message: "Not authenticated" }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        )
+      }
+
+      throw new Error(`Unexpected fetch to ${request.url}`)
+    })
+
+    vi.stubGlobal("fetch", fetchMock)
+
+    // openapi-fetch captures `globalThis.fetch` once at client-creation time
+    // (module import, before this stub exists), so the initial request must
+    // be pointed at the mock explicitly; the middleware's own refresh/retry
+    // calls use a dynamically-resolved bare `fetch` and pick up the stub fine.
+    const response = await api.GET("/api/v1/auth/me", { fetch: fetchMock })
+
+    expect(response.data?.data?.email).toBe("a@example.com")
+    expect(useAuthStore.getState().accessToken).toBe("fresh-token")
+    // Once with the stale token (401), once retried with the fresh one.
+    expect(meCallCount).toBe(2)
+
+    vi.unstubAllGlobals()
+  })
+
+  it("clears the session when the refresh token is also invalid", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = normalizeRequest(input, init)
+
+      if (request.url.includes("/auth/refresh")) {
+        return new Response(JSON.stringify({ success: false, message: "Invalid refresh token" }), {
+          status: 401,
+        })
+      }
+
+      if (request.url.includes("/auth/me")) {
+        return new Response(JSON.stringify({ success: false, message: "Not authenticated" }), {
+          status: 401,
+        })
+      }
+
+      throw new Error(`Unexpected fetch to ${request.url}`)
+    })
+
+    vi.stubGlobal("fetch", fetchMock)
+
+    await api.GET("/api/v1/auth/me", { fetch: fetchMock })
+
+    expect(useAuthStore.getState().status).toBe("unauthenticated")
+    expect(useAuthStore.getState().accessToken).toBeNull()
+
+    vi.unstubAllGlobals()
+  })
+})
