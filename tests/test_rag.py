@@ -38,10 +38,10 @@ async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -
         chunks = [
             chunk
             async for chunk in stream_chat_response(
-                "user-1", "What experience does Karan have?", history
+                "workspace-1", "conversation-1", "What experience does Karan have?", history
             )
         ]
 
     assert chunks == ["Karan ", "has Python experience."]
     fake_embeddings.embed.assert_awaited_once_with("What experience does Karan have?")
-    fake_vector_store.search.assert_awaited_once_with("user-1", [0.1, 0.2], 5)
+    fake_vector_store.search.assert_awaited_once_with("workspace-1", "conversation-1", [0.1, 0.2], 5)

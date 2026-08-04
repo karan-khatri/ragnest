@@ -8,8 +8,8 @@ from app.db.models import Conversation, Message
 from app.db.session import async_session_factory
 
 
-async def create_conversation(user_id: str) -> Conversation:
-    conversation = Conversation(id=str(uuid.uuid4()), user_id=user_id)
+async def create_conversation(user_id: str, workspace_id: str) -> Conversation:
+    conversation = Conversation(id=str(uuid.uuid4()), user_id=user_id, workspace_id=workspace_id)
     async with async_session_factory() as session:
         session.add(conversation)
         await session.commit()

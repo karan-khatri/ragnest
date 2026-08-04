@@ -19,12 +19,20 @@ def _register_and_login(client: TestClient, email: str, password: str = "superse
     return login_response.json()["access_token"]  # type: ignore[no-any-return]
 
 
+def _personal_workspace_id(client: TestClient, headers: dict[str, str]) -> str:
+    response = client.get("/api/v1/workspaces", headers=headers)
+    return response.json()["data"][0]["id"]  # type: ignore[no-any-return]
+
+
 def test_create_list_and_get_conversation() -> None:
     client = TestClient(app)
     token = _register_and_login(client, "chatuser@example.com")
     headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
 
-    create_response = client.post("/api/v1/conversations", headers=headers)
+    create_response = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=headers
+    )
     assert create_response.status_code == 200
     conversation_id = create_response.json()["data"]["id"]
 
@@ -41,9 +49,11 @@ def test_get_conversation_owned_by_another_user_returns_404() -> None:
     client = TestClient(app)
     token_a = _register_and_login(client, "user-a@example.com")
     token_b = _register_and_login(client, "user-b@example.com")
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+    workspace_a = _personal_workspace_id(client, headers_a)
 
     create_response = client.post(
-        "/api/v1/conversations", headers={"Authorization": f"Bearer {token_a}"}
+        "/api/v1/conversations", json={"workspace_id": workspace_a}, headers=headers_a
     )
     conversation_id = create_response.json()["data"]["id"]
 
@@ -58,11 +68,14 @@ def test_send_message_streams_response_and_persists_assistant_message() -> None:
     client = TestClient(app)
     token = _register_and_login(client, "streamuser@example.com")
     headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
 
-    conversation_id = client.post("/api/v1/conversations", headers=headers).json()["data"]["id"]
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=headers
+    ).json()["data"]["id"]
 
     async def fake_stream_chat_response(
-        user_id: str, query: str, history: list[object]
+        workspace_id: str, conversation_id: str, query: str, history: list[object]
     ) -> AsyncIterator[str]:
         yield "Hello "
         yield "world"

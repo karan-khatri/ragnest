@@ -6,6 +6,14 @@ from pydantic import BaseModel, ConfigDict
 
 
 class PresignRequest(BaseModel):
+    workspace_id: str
+    file_names: list[str]
+
+
+class ConversationPresignRequest(BaseModel):
+    """No workspace_id: a conversation-scoped upload inherits the conversation's
+    workspace rather than letting the client choose it."""
+
     file_names: list[str]
 
 
@@ -20,6 +28,8 @@ class DocumentStatus(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    workspace_id: str
+    conversation_id: str | None = None
     original_filename: str
     status: str
     error_message: str | None = None

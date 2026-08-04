@@ -2,15 +2,25 @@ from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import select
+
 from app.db.models import Document
 from app.db.session import async_session_factory
+from app.services.workspaces import is_member
 
 
-async def create_document(original_filename: str, user_id: str) -> Document:
+async def create_document(
+    original_filename: str,
+    user_id: str,
+    workspace_id: str,
+    conversation_id: str | None = None,
+) -> Document:
     document_id = str(uuid.uuid4())
     document = Document(
         id=document_id,
         user_id=user_id,
+        workspace_id=workspace_id,
+        conversation_id=conversation_id,
         s3_key=f"uploads/{document_id}/{original_filename}",
         original_filename=original_filename,
         status="pending",
@@ -27,11 +37,30 @@ async def get_document(document_id: str) -> Document | None:
         return await session.get(Document, document_id)
 
 
-async def get_document_for_user(document_id: str, user_id: str) -> Document | None:
+async def get_document_for_workspace_member(document_id: str, user_id: str) -> Document | None:
+    """Documents are workspace-shared, so access is membership-based, not
+    upload-ownership-based - see docs/DECISIONS.md."""
     document = await get_document(document_id)
-    if document is None or document.user_id != user_id:
+    if document is None or not await is_member(document.workspace_id, user_id):
         return None
     return document
+
+
+async def list_documents_for_workspace(
+    workspace_id: str, conversation_id: str | None = None
+) -> list[Document]:
+    """conversation_id=None lists only workspace-shared docs; passing an id
+    lists that conversation's private docs instead."""
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(Document)
+            .where(
+                Document.workspace_id == workspace_id,
+                Document.conversation_id == conversation_id,
+            )
+            .order_by(Document.created_at.desc())
+        )
+        return list(result.scalars().all())
 
 
 async def update_status(

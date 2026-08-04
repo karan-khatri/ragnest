@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+pytestmark = pytest.mark.usefixtures("test_db")
+
+
+def _register_and_login(client: TestClient, email: str, password: str = "supersecret1") -> str:
+    client.post("/api/v1/auth/register", json={"email": email, "password": password})
+    login_response = client.post(
+        "/api/v1/auth/login", data={"username": email, "password": password}
+    )
+    return login_response.json()["access_token"]  # type: ignore[no-any-return]
+
+
+def test_registration_auto_creates_a_personal_workspace() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "new-user@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.get("/api/v1/workspaces", headers=headers)
+    assert response.status_code == 200
+    workspaces = response.json()["data"]
+    assert len(workspaces) == 1
+    assert workspaces[0]["name"] == "Personal"
+
+
+def test_owner_can_add_and_remove_members_but_a_member_cannot() -> None:
+    client = TestClient(app)
+    owner_token = _register_and_login(client, "workspace-owner@example.com")
+    _register_and_login(client, "teammate@example.com")
+    _register_and_login(client, "outsider@example.com")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    workspace_id = client.get("/api/v1/workspaces", headers=owner_headers).json()["data"][0]["id"]
+
+    create_response = client.post(
+        "/api/v1/workspaces", json={"name": "Team Workspace"}, headers=owner_headers
+    )
+    team_workspace_id = create_response.json()["data"]["id"]
+
+    add_response = client.post(
+        f"/api/v1/workspaces/{team_workspace_id}/members",
+        json={"email": "teammate@example.com"},
+        headers=owner_headers,
+    )
+    assert add_response.status_code == 200
+    assert add_response.json()["data"]["role"] == "member"
+
+    members_response = client.get(
+        f"/api/v1/workspaces/{team_workspace_id}/members", headers=owner_headers
+    )
+    emails = {member["email"] for member in members_response.json()["data"]}
+    assert emails == {"workspace-owner@example.com", "teammate@example.com"}
+
+    # A non-owner member cannot add further members.
+    teammate_token = _register_and_login(client, "teammate@example.com")
+    teammate_headers = {"Authorization": f"Bearer {teammate_token}"}
+    forbidden_add = client.post(
+        f"/api/v1/workspaces/{team_workspace_id}/members",
+        json={"email": "outsider@example.com"},
+        headers=teammate_headers,
+    )
+    assert forbidden_add.status_code == 403
+
+    # The owner can remove the teammate.
+    owner_user_id = client.get("/api/v1/auth/me", headers=owner_headers).json()["data"]["id"]
+    teammate_user_id = client.get("/api/v1/auth/me", headers=teammate_headers).json()["data"]["id"]
+    remove_response = client.delete(
+        f"/api/v1/workspaces/{team_workspace_id}/members/{teammate_user_id}", headers=owner_headers
+    )
+    assert remove_response.status_code == 200
+
+    remaining = client.get(
+        f"/api/v1/workspaces/{team_workspace_id}/members", headers=owner_headers
+    ).json()["data"]
+    assert {m["email"] for m in remaining} == {"workspace-owner@example.com"}
+    assert owner_user_id != teammate_user_id
+
+
+def test_non_member_gets_404_not_403_for_a_workspaces_members() -> None:
+    client = TestClient(app)
+    owner_token = _register_and_login(client, "solo-owner@example.com")
+    outsider_token = _register_and_login(client, "not-invited@example.com")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    outsider_headers = {"Authorization": f"Bearer {outsider_token}"}
+
+    workspace_id = client.get("/api/v1/workspaces", headers=owner_headers).json()["data"][0]["id"]
+
+    response = client.get(f"/api/v1/workspaces/{workspace_id}/members", headers=outsider_headers)
+    assert response.status_code == 404

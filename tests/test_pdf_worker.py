@@ -10,12 +10,18 @@ NOT_A_PDF = b"not a pdf at all"
 
 
 def _fake_document(
-    document_id: str, filename: str = "sample.pdf", user_id: str = "owner-1"
+    document_id: str,
+    filename: str = "sample.pdf",
+    user_id: str = "owner-1",
+    workspace_id: str = "workspace-1",
+    conversation_id: str | None = None,
 ) -> MagicMock:
     document = MagicMock()
     document.id = document_id
     document.original_filename = filename
     document.user_id = user_id
+    document.workspace_id = workspace_id
+    document.conversation_id = conversation_id
     return document
 
 
@@ -60,6 +66,8 @@ async def test_process_record_valid_pdf_completes_and_upserts() -> None:
     fake_vector_store.upsert_chunks.assert_awaited_once_with(
         document_id,
         "owner-1",
+        "workspace-1",
+        None,
         "sample.pdf",
         ["hello world, this is pdf text"],
         [[0.1, 0.2, 0.3]],

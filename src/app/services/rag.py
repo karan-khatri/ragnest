@@ -16,12 +16,14 @@ _SYSTEM_PROMPT_TEMPLATE = (
 
 
 async def stream_chat_response(
-    user_id: str, query: str, history: list[Message]
+    workspace_id: str, conversation_id: str, query: str, history: list[Message]
 ) -> AsyncIterator[str]:
     settings = get_settings()
 
     query_vector = await get_embeddings().embed(query)
-    chunks = await get_vector_store().search(user_id, query_vector, settings.rag_top_k)
+    chunks = await get_vector_store().search(
+        workspace_id, conversation_id, query_vector, settings.rag_top_k
+    )
     context = "\n\n".join(
         f"[{chunk.get('filename', 'unknown')}] {chunk.get('text', '')}" for chunk in chunks
     )

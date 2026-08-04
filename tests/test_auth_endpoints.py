@@ -57,14 +57,18 @@ def test_login_wrong_password_returns_401() -> None:
 def test_presign_requires_authentication() -> None:
     client = TestClient(app)
 
-    unauthenticated = client.post("/api/v1/pdfs/presign", json={"file_names": ["a.pdf"]})
+    unauthenticated = client.post(
+        "/api/v1/pdfs/presign", json={"workspace_id": "does-not-matter", "file_names": ["a.pdf"]}
+    )
     assert unauthenticated.status_code == 401
 
     token = _register_and_login(client, "dave@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = client.get("/api/v1/workspaces", headers=headers).json()["data"][0]["id"]
     authenticated = client.post(
         "/api/v1/pdfs/presign",
-        json={"file_names": ["a.pdf"]},
-        headers={"Authorization": f"Bearer {token}"},
+        json={"workspace_id": workspace_id, "file_names": ["a.pdf"]},
+        headers=headers,
     )
     assert authenticated.status_code == 200
     assert authenticated.json()["data"][0]["file_name"] == "a.pdf"

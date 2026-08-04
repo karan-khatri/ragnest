@@ -31,23 +31,42 @@ class WeaviateStore:
         )
 
     def ensure_schema(self) -> None:
+        properties = [
+            Property(name="document_id", data_type=DataType.TEXT),
+            Property(name="user_id", data_type=DataType.TEXT),
+            Property(name="workspace_id", data_type=DataType.TEXT),
+            Property(name="conversation_id", data_type=DataType.TEXT),
+            Property(name="chunk_index", data_type=DataType.INT),
+            Property(name="text", data_type=DataType.TEXT),
+            Property(name="filename", data_type=DataType.TEXT),
+        ]
         if not self._client.collections.exists(self._collection_name):
             self._client.collections.create(
                 self._collection_name,
                 vector_config=Configure.Vectors.self_provided(),
-                properties=[
-                    Property(name="document_id", data_type=DataType.TEXT),
-                    Property(name="user_id", data_type=DataType.TEXT),
-                    Property(name="chunk_index", data_type=DataType.INT),
-                    Property(name="text", data_type=DataType.TEXT),
-                    Property(name="filename", data_type=DataType.TEXT),
-                ],
+                # index_null_state is required for Filter(...).is_none(True), which
+                # the retrieval-scoping filter in search() depends on - see
+                # docs/DECISIONS.md. It can only be set at creation time, not
+                # patched onto an existing collection.
+                inverted_index_config=Configure.inverted_index(index_null_state=True),
+                properties=properties,
             )
+            return
+
+        # Collection already exists (e.g. from before workspace_id/conversation_id
+        # existed) - add any properties it's missing rather than erroring.
+        collection = self._client.collections.get(self._collection_name)
+        existing_names = {prop.name for prop in collection.config.get().properties}
+        for prop in properties:
+            if prop.name not in existing_names:
+                collection.config.add_property(prop)
 
     async def upsert_chunks(
         self,
         document_id: str,
         user_id: str,
+        workspace_id: str,
+        conversation_id: str | None,
         filename: str,
         chunks: list[str],
         vectors: list[list[float]],
@@ -60,6 +79,8 @@ class WeaviateStore:
                         properties={
                             "document_id": document_id,
                             "user_id": user_id,
+                            "workspace_id": workspace_id,
+                            "conversation_id": conversation_id,
                             "chunk_index": index,
                             "text": chunk,
                             "filename": filename,
@@ -70,14 +91,23 @@ class WeaviateStore:
         await asyncio.to_thread(_upsert)
 
     async def search(
-        self, user_id: str, query_vector: list[float], top_k: int
+        self, workspace_id: str, conversation_id: str | None, query_vector: list[float], top_k: int
     ) -> list[dict[str, object]]:
         def _search() -> list[dict[str, object]]:
             collection = self._client.collections.get(self._collection_name)
+            # Retrieval scope: this workspace's shared docs (conversation_id is
+            # null) plus this specific conversation's own private docs, if any.
+            scope_filter = Filter.by_property("conversation_id").is_none(True)
+            if conversation_id is not None:
+                scope_filter = scope_filter | Filter.by_property("conversation_id").equal(
+                    conversation_id
+                )
+            filters = Filter.by_property("workspace_id").equal(workspace_id) & scope_filter
+
             response = collection.query.near_vector(
                 near_vector=query_vector,
                 limit=top_k,
-                filters=Filter.by_property("user_id").equal(user_id),
+                filters=filters,
                 return_properties=["document_id", "text", "filename", "chunk_index"],
             )
             return [obj.properties for obj in response.objects]

@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import uuid
+
+from sqlalchemy import func, select
+
+from app.core.exceptions import ServiceError
+from app.db.models import User, Workspace, WorkspaceMembership
+from app.db.session import async_session_factory
+
+
+async def create_workspace(name: str, owner_user_id: str) -> Workspace:
+    workspace = Workspace(id=str(uuid.uuid4()), name=name, created_by=owner_user_id)
+    membership = WorkspaceMembership(
+        id=str(uuid.uuid4()), workspace_id=workspace.id, user_id=owner_user_id, role="owner"
+    )
+    async with async_session_factory() as session:
+        session.add(workspace)
+        session.add(membership)
+        await session.commit()
+        await session.refresh(workspace)
+    return workspace
+
+
+async def create_personal_workspace(user_id: str) -> Workspace:
+    return await create_workspace("Personal", user_id)
+
+
+async def get_workspace(workspace_id: str) -> Workspace | None:
+    async with async_session_factory() as session:
+        return await session.get(Workspace, workspace_id)
+
+
+async def list_workspaces_for_user(user_id: str) -> list[Workspace]:
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(Workspace)
+            .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Workspace.id)
+            .where(WorkspaceMembership.user_id == user_id)
+            .order_by(Workspace.created_at.asc())
+        )
+        return list(result.scalars().all())
+
+
+async def list_all_workspaces_with_member_counts() -> list[tuple[Workspace, int]]:
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(Workspace, func.count(WorkspaceMembership.id))
+            .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Workspace.id)
+            .group_by(Workspace.id)
+            .order_by(Workspace.created_at.asc())
+        )
+        return [(workspace, count) for workspace, count in result.all()]
+
+
+async def get_membership(workspace_id: str, user_id: str) -> WorkspaceMembership | None:
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(WorkspaceMembership).where(
+                WorkspaceMembership.workspace_id == workspace_id,
+                WorkspaceMembership.user_id == user_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
+
+async def is_member(workspace_id: str, user_id: str) -> bool:
+    return await get_membership(workspace_id, user_id) is not None
+
+
+async def list_members(workspace_id: str) -> list[tuple[User, WorkspaceMembership]]:
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(User, WorkspaceMembership)
+            .join(WorkspaceMembership, WorkspaceMembership.user_id == User.id)
+            .where(WorkspaceMembership.workspace_id == workspace_id)
+            .order_by(WorkspaceMembership.created_at.asc())
+        )
+        return [(user, membership) for user, membership in result.all()]
+
+
+async def add_member(workspace_id: str, email: str, role: str = "member") -> WorkspaceMembership:
+    async with async_session_factory() as session:
+        user_result = await session.execute(select(User).where(User.email == email))
+        user = user_result.scalar_one_or_none()
+        if user is None:
+            raise ServiceError("No user with that email", status_code=404)
+
+        existing = await session.execute(
+            select(WorkspaceMembership).where(
+                WorkspaceMembership.workspace_id == workspace_id,
+                WorkspaceMembership.user_id == user.id,
+            )
+        )
+        if existing.scalar_one_or_none() is not None:
+            raise ServiceError("User is already a member of this workspace", status_code=409)
+
+        membership = WorkspaceMembership(
+            id=str(uuid.uuid4()), workspace_id=workspace_id, user_id=user.id, role=role
+        )
+        session.add(membership)
+        await session.commit()
+        await session.refresh(membership)
+    return membership
+
+
+async def remove_member(workspace_id: str, user_id: str) -> None:
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(WorkspaceMembership).where(
+                WorkspaceMembership.workspace_id == workspace_id,
+                WorkspaceMembership.user_id == user_id,
+            )
+        )
+        membership = result.scalar_one_or_none()
+        if membership is None:
+            return
+        await session.delete(membership)
+        await session.commit()

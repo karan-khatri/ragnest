@@ -12,6 +12,7 @@ from app.db.models import User
 from app.schemas.auth import RefreshRequest, RegisterRequest, TokenResponse, UserPublic
 from app.schemas.response import APIResponse
 from app.services.users import authenticate_user, create_user
+from app.services.workspaces import create_personal_workspace
 
 router = APIRouter(prefix="/auth")
 
@@ -19,6 +20,9 @@ router = APIRouter(prefix="/auth")
 @router.post("/register", response_model=APIResponse[UserPublic], summary="Register a new user")
 async def register(payload: RegisterRequest) -> APIResponse[UserPublic]:
     user = await create_user(payload.email, payload.password)
+    # Every user needs somewhere to upload/chat immediately - see docs/DECISIONS.md
+    # "Auto-backfill migration" entry for why this mirrors what existing users got.
+    await create_personal_workspace(user.id)
     return success_response(data=UserPublic.model_validate(user), message="User registered")
 
 

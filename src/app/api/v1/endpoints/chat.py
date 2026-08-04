@@ -14,6 +14,7 @@ from app.db.models import User
 from app.schemas.chat import (
     ConversationDetail,
     ConversationResponse,
+    CreateConversationRequest,
     MessageResponse,
     SendMessageRequest,
 )
@@ -26,6 +27,7 @@ from app.services.conversations import (
     list_conversations_for_user,
 )
 from app.services.rag import stream_chat_response
+from app.services.workspaces import is_member
 
 logger = logging.getLogger(__name__)
 
@@ -35,12 +37,15 @@ router = APIRouter()
 @router.post(
     "/conversations",
     response_model=APIResponse[ConversationResponse],
-    summary="Create a new conversation",
+    summary="Create a new conversation in a workspace",
 )
 async def create_new_conversation(
-    user: User = Depends(get_current_user),
+    payload: CreateConversationRequest, user: User = Depends(get_current_user)
 ) -> APIResponse[ConversationResponse]:
-    conversation = await create_conversation(user.id)
+    if not await is_member(payload.workspace_id, user.id):
+        raise ServiceError("Workspace not found", status_code=404)
+
+    conversation = await create_conversation(user.id, payload.workspace_id)
     return success_response(
         data=ConversationResponse.model_validate(conversation), message="Conversation created"
     )
@@ -76,6 +81,7 @@ async def get_conversation(
     messages = await get_messages(conversation_id)
     detail = ConversationDetail(
         id=conversation.id,
+        workspace_id=conversation.workspace_id,
         title=conversation.title,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
@@ -103,7 +109,9 @@ async def send_message(
     async def event_stream() -> AsyncIterator[str]:
         collected = ""
         try:
-            async for chunk in stream_chat_response(user.id, payload.content, history):
+            async for chunk in stream_chat_response(
+                conversation.workspace_id, conversation.id, payload.content, history
+            ):
                 collected += chunk
                 yield f"data: {json.dumps(chunk)}\n\n"
         except Exception:
