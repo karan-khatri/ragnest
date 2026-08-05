@@ -81,18 +81,21 @@ export default function RolesPage() {
                   <Badge variant="outline">{role.scope}</Badge>
                   {role.is_system ? <Badge variant="secondary">built-in</Badge> : null}
                 </div>
-                {!role.is_system ? (
-                  <ConfirmDialog
-                    trigger={
-                      <Button variant="destructive" size="sm">
-                        Delete
-                      </Button>
-                    }
-                    title={`Delete role "${role.name}"?`}
-                    description="Anyone currently granted this role will immediately lose the permissions it carries. This can't be undone."
-                    onConfirm={() => handleDeleteRole(role.id)}
-                  />
-                ) : null}
+                <ConfirmDialog
+                  trigger={
+                    <Button variant="destructive" size="sm">
+                      Delete
+                    </Button>
+                  }
+                  title={`Delete role "${role.name}"?`}
+                  description={
+                    role.is_system
+                      ? `"${role.name}" is a built-in role the app relies on by name. Deleting it will immediately strip it from everyone who has it, and creating new workspaces or adding members may break until the app is restarted. This can't be undone.`
+                      : "Anyone currently granted this role will immediately lose the permissions it carries. This can't be undone."
+                  }
+                  confirmLabel={role.is_system ? "Delete anyway" : "Delete"}
+                  onConfirm={() => handleDeleteRole(role.id)}
+                />
               </div>
               <div className="flex flex-wrap gap-2">
                 {permissions?.map((permission) => {

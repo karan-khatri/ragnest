@@ -327,19 +327,25 @@ async def create_role(name: str, scope: str, permission_keys: list[str]) -> Role
 
 
 async def delete_role(role_id: str) -> None:
-    """Deletes a custom (non-system) role. Every existing grant of it
-    (UserPlatformRole/WorkspaceMembershipRole/RolePermission rows) cascades
-    via each table's ON DELETE CASCADE foreign key to roles.id - anyone
-    holding it simply loses it, no separate cleanup needed here."""
+    """Deletes any role, including built-in seeded ones - full control over
+    roles is intentional here, not just custom ones. Every existing grant of
+    it (UserPlatformRole/WorkspaceMembershipRole/RolePermission rows)
+    cascades via each table's ON DELETE CASCADE foreign key to roles.id -
+    anyone holding it simply loses it, no separate cleanup needed here.
+
+    Deleting a seeded role that services/workspaces.py looks up by name
+    (workspace_owner, workspace_member) will make create_workspace()/
+    add_member() fail with "Role not seeded" until the app's next restart,
+    when seed_rbac_defaults() recreates it - a deliberate consequence of
+    full control, not a bug to guard against here."""
     async with async_session_factory() as session:
         role = await session.get(Role, role_id)
         if role is None:
             raise ServiceError("Role not found", status_code=404)
-        if role.is_system:
-            raise ServiceError("Built-in roles can't be deleted", status_code=400)
+        role_name = role.name
         await session.delete(role)
         await session.commit()
-    logger.info("Role deleted: id=%s name=%s", role_id, role.name)
+    logger.info("Role deleted: id=%s name=%s", role_id, role_name)
 
 
 async def set_role_permission(role_id: str, permission_key: str, grant: bool) -> None:

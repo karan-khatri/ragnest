@@ -69,11 +69,33 @@ async def test_create_custom_role_rejects_a_duplicate_name() -> None:
         await create_role("duplicate-name", "platform", [])
 
 
-async def test_delete_role_rejects_seeded_roles() -> None:
+async def test_delete_role_allows_deleting_a_seeded_role() -> None:
+    # Full control over roles is intentional, including built-in ones - see
+    # docs/DECISIONS.md for the deliberate consequence this has on
+    # create_workspace()/add_member() until the app next restarts.
     roles = await list_all_roles()
     seeded_role = next(role for role, _ in roles if role.name == "workspace_owner")
+
+    await delete_role(seeded_role.id)
+
+    remaining_names = {role.name for role, _ in await list_all_roles()}
+    assert "workspace_owner" not in remaining_names
+
+
+async def test_deleting_workspace_owner_breaks_workspace_creation_until_reseeded() -> None:
+    roles = await list_all_roles()
+    seeded_role = next(role for role, _ in roles if role.name == "workspace_owner")
+    await delete_role(seeded_role.id)
+
     with pytest.raises(ServiceError):
-        await delete_role(seeded_role.id)
+        await create_workspace("Should fail", (await create_user("no-owner-role@example.com", "supersecret1")).id)
+
+    await seed_rbac_defaults()
+
+    workspace = await create_workspace(
+        "Should work now", (await create_user("owner-role-restored@example.com", "supersecret1")).id
+    )
+    assert workspace.id is not None
 
 
 async def test_set_role_permission_grants_and_revokes() -> None:

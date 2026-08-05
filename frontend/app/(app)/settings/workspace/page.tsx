@@ -2,15 +2,25 @@
 
 import { useState } from "react"
 import { useRouter } from "next/navigation"
+import { ChevronDown } from "lucide-react"
 import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useRoles } from "@/features/admin/api"
 import { useAuthStore } from "@/features/auth/store"
 import {
+  type WorkspaceMember,
   useAddMember,
   useRemoveMember,
   useRenameWorkspace,
@@ -28,6 +38,9 @@ export default function WorkspaceSettingsPage() {
   const { data: workspaces, isLoading: workspacesLoading } = useWorkspaces()
   const { data: members, isLoading: membersLoading, error: membersError } =
     useWorkspaceMembers(activeWorkspaceId)
+
+  const { data: allRoles, isLoading: rolesLoading } = useRoles()
+  const workspaceRoles = allRoles?.filter((role) => role.scope === "workspace") ?? []
 
   const renameWorkspace = useRenameWorkspace()
   const deleteWorkspace = useDeleteWorkspace()
@@ -90,9 +103,9 @@ export default function WorkspaceSettingsPage() {
     })
   }
 
-  function toggleOwner(userId: string, isCurrentlyOwner: boolean) {
+  function toggleRole(userId: string, roleName: string, currentlyGranted: boolean) {
     updateMemberRole.mutate(
-      { userId, role: "workspace_owner", grant: !isCurrentlyOwner },
+      { userId, role: roleName, grant: !currentlyGranted },
       { onError: (err) => toast.error(err instanceof Error ? err.message : "Update failed") },
     )
   }
@@ -153,38 +166,19 @@ export default function WorkspaceSettingsPage() {
           </p>
         ) : (
           <ul className="flex flex-col gap-1">
-            {members?.map((member) => {
-              const memberIsOwner = member.roles.includes("workspace_owner")
-              return (
-                <li
-                  key={member.user_id}
-                  className="flex items-center justify-between rounded-lg px-2 py-2 text-sm"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-foreground">{member.email}</span>
-                    {memberIsOwner ? <Badge variant="info">owner</Badge> : null}
-                  </div>
-                  <div className="flex shrink-0 gap-2">
-                    <button
-                      type="button"
-                      disabled={updateMemberRole.isPending || member.user_id === currentUser?.id}
-                      onClick={() => toggleOwner(member.user_id, memberIsOwner)}
-                      className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {memberIsOwner ? "Demote" : "Promote"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={removeMember.isPending || member.user_id === currentUser?.id}
-                      onClick={() => handleRemoveMember(member.user_id)}
-                      className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                </li>
-              )
-            })}
+            {members?.map((member) => (
+              <MemberRow
+                key={member.user_id}
+                member={member}
+                isSelf={member.user_id === currentUser?.id}
+                workspaceRoles={workspaceRoles}
+                rolesLoading={rolesLoading}
+                onToggleRole={toggleRole}
+                onRemove={handleRemoveMember}
+                roleMutationPending={updateMemberRole.isPending}
+                removeMutationPending={removeMember.isPending}
+              />
+            ))}
           </ul>
         )}
       </section>
@@ -207,5 +201,77 @@ export default function WorkspaceSettingsPage() {
         />
       </section>
     </div>
+  )
+}
+
+function MemberRow({
+  member,
+  isSelf,
+  workspaceRoles,
+  rolesLoading,
+  onToggleRole,
+  onRemove,
+  roleMutationPending,
+  removeMutationPending,
+}: {
+  readonly member: WorkspaceMember
+  readonly isSelf: boolean
+  readonly workspaceRoles: { name: string; description?: string }[]
+  readonly rolesLoading: boolean
+  readonly onToggleRole: (userId: string, roleName: string, currentlyGranted: boolean) => void
+  readonly onRemove: (userId: string) => void
+  readonly roleMutationPending: boolean
+  readonly removeMutationPending: boolean
+}) {
+  return (
+    <li className="flex items-center justify-between rounded-lg px-2 py-2 text-sm">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="truncate text-foreground">{member.email}</span>
+        {member.roles.map((role) => (
+          <Badge key={role} variant={role === "workspace_owner" ? "info" : "secondary"}>
+            {role}
+          </Badge>
+        ))}
+      </div>
+      <div className="flex shrink-0 gap-2">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="sm" disabled={isSelf || rolesLoading} className="gap-1">
+              Roles
+              <ChevronDown className="size-3.5" aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-64">
+            <DropdownMenuLabel>Workspace roles</DropdownMenuLabel>
+            {workspaceRoles.length === 0 ? (
+              <p className="px-2 py-1.5 text-xs text-muted-foreground">No workspace roles defined.</p>
+            ) : (
+              workspaceRoles.map((role) => {
+                const granted = member.roles.includes(role.name)
+                return (
+                  <DropdownMenuCheckboxItem
+                    key={role.name}
+                    checked={granted}
+                    disabled={roleMutationPending}
+                    onSelect={(event) => event.preventDefault()}
+                    onCheckedChange={() => onToggleRole(member.user_id, role.name, granted)}
+                  >
+                    {role.name}
+                  </DropdownMenuCheckboxItem>
+                )
+              })
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <button
+          type="button"
+          disabled={removeMutationPending || isSelf}
+          onClick={() => onRemove(member.user_id)}
+          className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Remove
+        </button>
+      </div>
+    </li>
   )
 }

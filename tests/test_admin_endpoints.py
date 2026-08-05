@@ -173,17 +173,31 @@ async def test_patching_rag_settings_with_an_invalid_value_returns_400() -> None
     assert response.status_code == 400
 
 
-async def test_normal_user_cannot_access_role_management() -> None:
+async def test_any_authenticated_user_can_read_the_role_catalog_but_not_mutate_it() -> None:
+    # Listing roles/permissions is unprivileged read-only - a plain workspace
+    # owner needs it to see assignable workspace roles without holding
+    # platform.roles.manage. Only create/delete/edit-permissions is gated.
     client = TestClient(app)
     token = _register_and_login(client, "normal-role-user@example.com")
     headers = {"Authorization": f"Bearer {token}"}
 
-    assert client.get("/api/v1/admin/permissions", headers=headers).status_code == 403
-    assert client.get("/api/v1/admin/roles", headers=headers).status_code == 403
+    assert client.get("/api/v1/admin/permissions", headers=headers).status_code == 200
+    assert client.get("/api/v1/admin/roles", headers=headers).status_code == 200
     assert (
         client.post(
             "/api/v1/admin/roles",
             json={"name": "custom", "scope": "workspace", "permissions": []},
+            headers=headers,
+        ).status_code
+        == 403
+    )
+
+    some_role_id = client.get("/api/v1/admin/roles", headers=headers).json()["data"][0]["id"]
+    assert client.delete(f"/api/v1/admin/roles/{some_role_id}", headers=headers).status_code == 403
+    assert (
+        client.patch(
+            f"/api/v1/admin/roles/{some_role_id}/permissions",
+            json={"permission": "workspace.manage", "grant": True},
             headers=headers,
         ).status_code
         == 403
@@ -255,7 +269,11 @@ async def test_admin_can_create_a_custom_role_and_grant_it_to_a_member() -> None
     assert "workspace_document_deleter" in recipient_roles
 
 
-async def test_admin_cannot_delete_a_seeded_role_but_can_delete_a_custom_one() -> None:
+async def test_admin_can_delete_both_seeded_and_custom_roles() -> None:
+    # Full control over roles is intentional - deleting a seeded role isn't
+    # blocked, unlike the earlier design. See docs/DECISIONS.md for the
+    # deliberate tradeoff this has on workspace/member creation until the
+    # app next restarts and re-seeds it.
     client = TestClient(app)
     admin_token = _register_and_login(client, "role-deleter@example.com")
     await _promote_to_admin("role-deleter@example.com")
@@ -264,9 +282,13 @@ async def test_admin_cannot_delete_a_seeded_role_but_can_delete_a_custom_one() -
     seeded_role_id = next(
         r["id"]
         for r in client.get("/api/v1/admin/roles", headers=headers).json()["data"]
-        if r["name"] == "workspace_owner"
+        if r["name"] == "workspace_member"
     )
-    assert client.delete(f"/api/v1/admin/roles/{seeded_role_id}", headers=headers).status_code == 400
+    assert client.delete(f"/api/v1/admin/roles/{seeded_role_id}", headers=headers).status_code == 200
+    remaining_after_seeded_delete = {
+        r["name"] for r in client.get("/api/v1/admin/roles", headers=headers).json()["data"]
+    }
+    assert "workspace_member" not in remaining_after_seeded_delete
 
     create_response = client.post(
         "/api/v1/admin/roles",

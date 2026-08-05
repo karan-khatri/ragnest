@@ -1,15 +1,25 @@
 "use client"
 
+import { ChevronDown } from "lucide-react"
 import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
-import { useAdminUsers, useUpdateUser, useUpdateUserRole } from "@/features/admin/api"
+import { type AdminUser, useAdminUsers, useRoles, useUpdateUser, useUpdateUserRole } from "@/features/admin/api"
 import { useAuthStore } from "@/features/auth/store"
 
 export default function AdminUsersPage() {
   const currentUser = useAuthStore((state) => state.user)
   const { data: users, isLoading, error } = useAdminUsers()
+  const { data: allRoles, isLoading: rolesLoading } = useRoles()
   const updateUser = useUpdateUser()
   const updateUserRole = useUpdateUserRole()
 
@@ -23,9 +33,11 @@ export default function AdminUsersPage() {
     )
   }
 
-  function toggleRole(userId: string, isCurrentlyAdmin: boolean) {
+  const platformRoles = allRoles?.filter((role) => role.scope === "platform") ?? []
+
+  function toggleRole(userId: string, roleName: string, currentlyGranted: boolean) {
     updateUserRole.mutate(
-      { userId, role: "platform_admin", grant: !isCurrentlyAdmin },
+      { userId, role: roleName, grant: !currentlyGranted },
       { onError: (err) => toast.error(err instanceof Error ? err.message : "Update failed") },
     )
   }
@@ -68,59 +80,111 @@ export default function AdminUsersPage() {
               </tr>
             </thead>
             <tbody>
-              {users?.map((user) => {
-                const isAdmin = user.roles.includes("platform_admin")
-                return (
-                  <tr key={user.id} className="border-b border-border/60 last:border-0">
-                    <td className="px-4 py-3 text-foreground">{user.email}</td>
-                    <td className="px-4 py-3">
-                      {user.roles.length > 0 ? (
-                        <div className="flex flex-wrap gap-1">
-                          {user.roles.map((role) => (
-                            <Badge key={role} variant={role === "platform_admin" ? "info" : "secondary"}>
-                              {role}
-                            </Badge>
-                          ))}
-                        </div>
-                      ) : (
-                        <Badge variant="secondary">user</Badge>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <Badge variant={user.is_active ? "success" : "destructive"}>
-                        {user.is_active ? "Active" : "Deactivated"}
-                      </Badge>
-                    </td>
-                    <td className="px-4 py-3 text-muted-foreground">
-                      {new Date(user.created_at).toLocaleDateString()}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          disabled={updateUserRole.isPending || user.id === currentUser?.id}
-                          onClick={() => toggleRole(user.id, isAdmin)}
-                          className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          {isAdmin ? "Demote" : "Promote"}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={updateUser.isPending || user.id === currentUser?.id}
-                          onClick={() => toggleActive(user.id, user.is_active)}
-                          className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          {user.is_active ? "Deactivate" : "Activate"}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
+              {users?.map((user) => (
+                <UserRow
+                  key={user.id}
+                  user={user}
+                  isSelf={user.id === currentUser?.id}
+                  platformRoles={platformRoles}
+                  rolesLoading={rolesLoading}
+                  onToggleRole={toggleRole}
+                  onToggleActive={toggleActive}
+                  roleMutationPending={updateUserRole.isPending}
+                  activeMutationPending={updateUser.isPending}
+                />
+              ))}
             </tbody>
           </table>
         </div>
       )}
     </div>
+  )
+}
+
+function UserRow({
+  user,
+  isSelf,
+  platformRoles,
+  rolesLoading,
+  onToggleRole,
+  onToggleActive,
+  roleMutationPending,
+  activeMutationPending,
+}: {
+  readonly user: AdminUser
+  readonly isSelf: boolean
+  readonly platformRoles: { name: string; description?: string }[]
+  readonly rolesLoading: boolean
+  readonly onToggleRole: (userId: string, roleName: string, currentlyGranted: boolean) => void
+  readonly onToggleActive: (userId: string, currentlyActive: boolean) => void
+  readonly roleMutationPending: boolean
+  readonly activeMutationPending: boolean
+}) {
+  return (
+    <tr className="border-b border-border/60 last:border-0">
+      <td className="px-4 py-3 text-foreground">{user.email}</td>
+      <td className="px-4 py-3">
+        {user.roles.length > 0 ? (
+          <div className="flex flex-wrap gap-1">
+            {user.roles.map((role) => (
+              <Badge key={role} variant={role === "platform_admin" ? "info" : "secondary"}>
+                {role}
+              </Badge>
+            ))}
+          </div>
+        ) : (
+          <Badge variant="secondary">user</Badge>
+        )}
+      </td>
+      <td className="px-4 py-3">
+        <Badge variant={user.is_active ? "success" : "destructive"}>
+          {user.is_active ? "Active" : "Deactivated"}
+        </Badge>
+      </td>
+      <td className="px-4 py-3 text-muted-foreground">
+        {new Date(user.created_at).toLocaleDateString()}
+      </td>
+      <td className="px-4 py-3">
+        <div className="flex justify-end gap-2">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" disabled={isSelf || rolesLoading} className="gap-1">
+                Roles
+                <ChevronDown className="size-3.5" aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuLabel>Platform roles</DropdownMenuLabel>
+              {platformRoles.length === 0 ? (
+                <p className="px-2 py-1.5 text-xs text-muted-foreground">No platform roles defined.</p>
+              ) : (
+                platformRoles.map((role) => {
+                  const granted = user.roles.includes(role.name)
+                  return (
+                    <DropdownMenuCheckboxItem
+                      key={role.name}
+                      checked={granted}
+                      disabled={roleMutationPending}
+                      onSelect={(event) => event.preventDefault()}
+                      onCheckedChange={() => onToggleRole(user.id, role.name, granted)}
+                    >
+                      {role.name}
+                    </DropdownMenuCheckboxItem>
+                  )
+                })
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <button
+            type="button"
+            disabled={activeMutationPending || isSelf}
+            onClick={() => onToggleActive(user.id, user.is_active)}
+            className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {user.is_active ? "Deactivate" : "Activate"}
+          </button>
+        </div>
+      </td>
+    </tr>
   )
 }

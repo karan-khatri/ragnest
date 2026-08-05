@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from app.api.deps import require_platform_permission
+from app.api.deps import get_current_user, require_platform_permission
 from app.core.exceptions import ServiceError
 from app.core.responses import success_response
 from app.db.models import User
@@ -176,10 +176,10 @@ async def get_audit_log(
 @router.get(
     "/permissions",
     response_model=APIResponse[list[PermissionResponse]],
-    summary="List every grantable permission (requires platform.roles.manage)",
+    summary="List every grantable permission (any authenticated user - read-only, see /roles)",
 )
 async def list_permissions(
-    _: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
+    _: User = Depends(get_current_user),
 ) -> APIResponse[list[PermissionResponse]]:
     permissions = await list_all_permissions()
     return success_response(
@@ -191,10 +191,14 @@ async def list_permissions(
 @router.get(
     "/roles",
     response_model=APIResponse[list[RoleResponse]],
-    summary="List every role, seeded and custom, with its permissions (requires platform.roles.manage)",
+    summary=(
+        "List every role, seeded and custom, with its permissions (any authenticated user - "
+        "read-only; e.g. a workspace owner needs this to see assignable workspace roles even "
+        "without platform.roles.manage, which only gates creating/deleting/editing roles)"
+    ),
 )
 async def list_roles(
-    _: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
+    _: User = Depends(get_current_user),
 ) -> APIResponse[list[RoleResponse]]:
     roles = await list_all_roles()
     return success_response(
@@ -231,7 +235,7 @@ async def create_new_role(
 @router.delete(
     "/roles/{role_id}",
     response_model=APIResponse[None],
-    summary="Delete a custom role (requires platform.roles.manage; built-in roles can't be deleted)",
+    summary="Delete a role, including built-in ones (requires platform.roles.manage)",
 )
 async def delete_role_endpoint(
     role_id: str,
