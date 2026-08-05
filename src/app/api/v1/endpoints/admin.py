@@ -9,21 +9,31 @@ from app.db.models import User
 from app.schemas.admin import (
     AdminUserResponse,
     AdminWorkspaceResponse,
+    CreateRoleRequest,
+    PermissionResponse,
     RagSettingsResponse,
     RoleChangeAuditResponse,
+    RoleResponse,
     UpdateRagSettingsRequest,
+    UpdateRolePermissionRequest,
     UpdateUserRequest,
     UpdateUserRoleRequest,
 )
 from app.schemas.response import APIResponse
 from app.services.permissions import (
     PLATFORM_RAG_SETTINGS_MANAGE,
+    PLATFORM_ROLES_MANAGE,
     PLATFORM_USERS_MANAGE,
     PLATFORM_WORKSPACES_VIEW_ALL,
+    create_role,
+    delete_role,
     get_platform_role_names,
     grant_platform_role,
+    list_all_permissions,
+    list_all_roles,
     list_role_change_audit,
     revoke_platform_role,
+    set_role_permission,
 )
 from app.services.rag_settings import get_settings_row, update_runtime_settings
 from app.services.users import list_all_users, update_user
@@ -161,3 +171,85 @@ async def get_audit_log(
         data=[RoleChangeAuditResponse.model_validate(e) for e in entries],
         message="Audit log retrieved",
     )
+
+
+@router.get(
+    "/permissions",
+    response_model=APIResponse[list[PermissionResponse]],
+    summary="List every grantable permission (requires platform.roles.manage)",
+)
+async def list_permissions(
+    _: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
+) -> APIResponse[list[PermissionResponse]]:
+    permissions = await list_all_permissions()
+    return success_response(
+        data=[PermissionResponse.model_validate(p) for p in permissions],
+        message="Permissions retrieved",
+    )
+
+
+@router.get(
+    "/roles",
+    response_model=APIResponse[list[RoleResponse]],
+    summary="List every role, seeded and custom, with its permissions (requires platform.roles.manage)",
+)
+async def list_roles(
+    _: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
+) -> APIResponse[list[RoleResponse]]:
+    roles = await list_all_roles()
+    return success_response(
+        data=[
+            RoleResponse(
+                id=role.id, name=role.name, scope=role.scope, is_system=role.is_system,
+                permissions=permission_keys,
+            )
+            for role, permission_keys in roles
+        ],
+        message="Roles retrieved",
+    )
+
+
+@router.post(
+    "/roles",
+    response_model=APIResponse[RoleResponse],
+    summary="Create a custom role with a chosen set of permissions (requires platform.roles.manage)",
+)
+async def create_new_role(
+    payload: CreateRoleRequest,
+    _: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
+) -> APIResponse[RoleResponse]:
+    role = await create_role(payload.name, payload.scope, payload.permissions)
+    return success_response(
+        data=RoleResponse(
+            id=role.id, name=role.name, scope=role.scope, is_system=role.is_system,
+            permissions=payload.permissions,
+        ),
+        message="Role created",
+    )
+
+
+@router.delete(
+    "/roles/{role_id}",
+    response_model=APIResponse[None],
+    summary="Delete a custom role (requires platform.roles.manage; built-in roles can't be deleted)",
+)
+async def delete_role_endpoint(
+    role_id: str,
+    _: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
+) -> APIResponse[None]:
+    await delete_role(role_id)
+    return success_response(data=None, message="Role deleted")
+
+
+@router.patch(
+    "/roles/{role_id}/permissions",
+    response_model=APIResponse[None],
+    summary="Add or remove a permission from a role (requires platform.roles.manage)",
+)
+async def patch_role_permission(
+    role_id: str,
+    payload: UpdateRolePermissionRequest,
+    _: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
+) -> APIResponse[None]:
+    await set_role_permission(role_id, payload.permission, payload.grant)
+    return success_response(data=None, message="Role permissions updated")

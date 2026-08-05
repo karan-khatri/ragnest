@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation"
 import {
   ChevronsUpDown,
   FileText,
+  KeyRound,
   ListOrdered,
   LogOut,
   MessageSquare,
@@ -101,6 +102,7 @@ export function Sidebar() {
             ...(user?.roles.includes("platform_admin")
               ? [
                   { label: "Admin", href: "/admin/users", icon: Shield },
+                  { label: "Roles", href: "/admin/roles", icon: KeyRound },
                   { label: "RAG Settings", href: "/admin/rag-settings", icon: Settings },
                   { label: "Audit Log", href: "/admin/audit-log", icon: ListOrdered },
                 ]

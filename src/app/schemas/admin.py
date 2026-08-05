@@ -62,6 +62,32 @@ class RagSettingsResponse(BaseModel):
     warning: str | None = None
 
 
+class PermissionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    key: str
+    description: str
+
+
+class RoleResponse(BaseModel):
+    id: str
+    name: str
+    scope: str  # "platform" | "workspace"
+    is_system: bool
+    permissions: list[str]
+
+
+class CreateRoleRequest(BaseModel):
+    name: str
+    scope: str  # "platform" | "workspace"
+    permissions: list[str] = []
+
+
+class UpdateRolePermissionRequest(BaseModel):
+    permission: str
+    grant: bool  # True to add the permission to the role, False to remove it
+
+
 class UpdateRagSettingsRequest(BaseModel):
     llm_provider: str | None = None
     llm_model: str | None = None

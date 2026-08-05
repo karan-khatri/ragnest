@@ -10,6 +10,8 @@ export type AdminWorkspace = components["schemas"]["AdminWorkspaceResponse"]
 export type RagSettings = components["schemas"]["RagSettingsResponse"]
 export type UpdateRagSettings = components["schemas"]["UpdateRagSettingsRequest"]
 export type RoleChangeAuditEntry = components["schemas"]["RoleChangeAuditResponse"]
+export type Permission = components["schemas"]["PermissionResponse"]
+export type Role = components["schemas"]["RoleResponse"]
 
 export function useAdminUsers() {
   return useQuery({
@@ -86,6 +88,92 @@ export function useAuditLog() {
         throw new Error(extractErrorMessage(response.error, "Could not load audit log"))
       }
       return response.data.data
+    },
+  })
+}
+
+export function usePermissions() {
+  return useQuery({
+    queryKey: ["admin", "permissions"],
+    queryFn: async (): Promise<Permission[]> => {
+      const response = await api.GET("/api/v1/admin/permissions")
+      if (response.error || !response.data?.data) {
+        throw new Error(extractErrorMessage(response.error, "Could not load permissions"))
+      }
+      return response.data.data
+    },
+    staleTime: Infinity,
+  })
+}
+
+export function useRoles() {
+  return useQuery({
+    queryKey: ["admin", "roles"],
+    queryFn: async (): Promise<Role[]> => {
+      const response = await api.GET("/api/v1/admin/roles")
+      if (response.error || !response.data?.data) {
+        throw new Error(extractErrorMessage(response.error, "Could not load roles"))
+      }
+      return response.data.data
+    },
+  })
+}
+
+export function useCreateRole() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (payload: { name: string; scope: string; permissions: string[] }): Promise<Role> => {
+      const response = await api.POST("/api/v1/admin/roles", { body: payload })
+      if (response.error || !response.data?.data) {
+        throw new Error(extractErrorMessage(response.error, "Could not create role"))
+      }
+      return response.data.data
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "roles"] })
+    },
+  })
+}
+
+export function useDeleteRole() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (roleId: string): Promise<void> => {
+      const response = await api.DELETE("/api/v1/admin/roles/{role_id}", {
+        params: { path: { role_id: roleId } },
+      })
+      if (response.error) {
+        throw new Error(extractErrorMessage(response.error, "Could not delete role"))
+      }
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "roles"] })
+    },
+  })
+}
+
+export function useUpdateRolePermission() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({
+      roleId,
+      permission,
+      grant,
+    }: {
+      roleId: string
+      permission: string
+      grant: boolean
+    }): Promise<void> => {
+      const response = await api.PATCH("/api/v1/admin/roles/{role_id}/permissions", {
+        params: { path: { role_id: roleId } },
+        body: { permission, grant },
+      })
+      if (response.error) {
+        throw new Error(extractErrorMessage(response.error, "Could not update role permissions"))
+      }
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "roles"] })
     },
   })
 }

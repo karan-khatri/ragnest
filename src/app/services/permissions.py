@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 PLATFORM_USERS_MANAGE = "platform.users.manage"
 PLATFORM_WORKSPACES_VIEW_ALL = "platform.workspaces.view_all"
 PLATFORM_RAG_SETTINGS_MANAGE = "platform.rag_settings.manage"
+PLATFORM_ROLES_MANAGE = "platform.roles.manage"
 WORKSPACE_MANAGE = "workspace.manage"
 WORKSPACE_MEMBERS_MANAGE = "workspace.members.manage"
 WORKSPACE_DOCUMENTS_DELETE = "workspace.documents.delete"
@@ -38,12 +39,14 @@ _PERMISSIONS = [
     (PLATFORM_USERS_MANAGE, "List, promote/demote, and activate/deactivate any user"),
     (PLATFORM_WORKSPACES_VIEW_ALL, "View every workspace platform-wide, not just your own"),
     (PLATFORM_RAG_SETTINGS_MANAGE, "Change the platform-wide default LLM/chunking/embedding/reranker settings"),
+    (PLATFORM_ROLES_MANAGE, "Create/delete custom roles and change which permissions a role grants"),
     (WORKSPACE_MANAGE, "Rename or delete a workspace"),
     (WORKSPACE_MEMBERS_MANAGE, "Add, remove, or change the role of a workspace member"),
     (WORKSPACE_DOCUMENTS_DELETE, "Delete any document in a workspace, not just ones you uploaded"),
 ]
 _PLATFORM_ADMIN_PERMISSIONS = [
     PLATFORM_USERS_MANAGE, PLATFORM_WORKSPACES_VIEW_ALL, PLATFORM_RAG_SETTINGS_MANAGE,
+    PLATFORM_ROLES_MANAGE,
 ]
 _WORKSPACE_OWNER_PERMISSIONS = [
     WORKSPACE_MANAGE, WORKSPACE_MEMBERS_MANAGE, WORKSPACE_DOCUMENTS_DELETE,
@@ -58,7 +61,12 @@ _SEEDED_ROLES = [
 async def seed_rbac_defaults() -> None:
     """Idempotently ensures the seeded permissions/roles/role_permissions
     exist - called once from _bootstrap_infra(), same "insert if missing"
-    pattern as rag_settings.load_runtime_settings()."""
+    pattern as rag_settings.load_runtime_settings(). Also re-attaches any
+    permission newly added to a seeded role's set in code (e.g. a future
+    release extending what platform_admin can do) to that role even if it
+    already existed from a previous boot - otherwise a role defined here
+    gaining a new permission would silently never take effect on an
+    existing deployment."""
     async with async_session_factory() as session:
         existing_permissions = dict(
             (await session.execute(select(Permission.key, Permission.id))).all()
@@ -73,14 +81,26 @@ async def seed_rbac_defaults() -> None:
         existing_roles = dict((await session.execute(select(Role.name, Role.id))).all())
         for name, scope, permission_keys in _SEEDED_ROLES:
             if name in existing_roles:
-                continue
-            role = Role(id=str(uuid.uuid4()), name=name, scope=scope, is_system=True)
-            session.add(role)
-            await session.flush()
-            for key in permission_keys:
-                session.add(
-                    RolePermission(role_id=role.id, permission_id=existing_permissions[key])
+                role_id = existing_roles[name]
+            else:
+                role = Role(id=str(uuid.uuid4()), name=name, scope=scope, is_system=True)
+                session.add(role)
+                await session.flush()
+                role_id = role.id
+
+            existing_role_permission_ids = set(
+                (
+                    await session.execute(
+                        select(RolePermission.permission_id).where(RolePermission.role_id == role_id)
+                    )
                 )
+                .scalars()
+                .all()
+            )
+            for key in permission_keys:
+                permission_id = existing_permissions[key]
+                if permission_id not in existing_role_permission_ids:
+                    session.add(RolePermission(role_id=role_id, permission_id=permission_id))
 
         await session.commit()
     logger.info("RBAC defaults seeded/verified")
@@ -250,6 +270,110 @@ async def revoke_workspace_role(
     logger.info(
         "Workspace role revoked: role=%s membership_id=%s workspace_id=%s actor_id=%s",
         role_name, membership_id, workspace_id, actor_id,
+    )
+
+
+async def list_all_permissions() -> list[Permission]:
+    async with async_session_factory() as session:
+        result = await session.execute(select(Permission).order_by(Permission.key))
+        return list(result.scalars().all())
+
+
+async def list_all_roles() -> list[tuple[Role, list[str]]]:
+    """Every role (seeded and custom) with its current permission keys - for
+    the role-management UI, not the hot-path permission checks above."""
+    async with async_session_factory() as session:
+        roles = (
+            (await session.execute(select(Role).order_by(Role.scope, Role.name))).scalars().all()
+        )
+        roles_with_permissions: list[tuple[Role, list[str]]] = []
+        for role in roles:
+            permission_keys = (
+                await session.execute(
+                    select(Permission.key)
+                    .join(RolePermission, RolePermission.permission_id == Permission.id)
+                    .where(RolePermission.role_id == role.id)
+                )
+            ).scalars().all()
+            roles_with_permissions.append((role, list(permission_keys)))
+        return roles_with_permissions
+
+
+async def create_role(name: str, scope: str, permission_keys: list[str]) -> Role:
+    if scope not in ("platform", "workspace"):
+        raise ServiceError(f"Invalid scope: {scope!r} (must be 'platform' or 'workspace')", status_code=400)
+
+    async with async_session_factory() as session:
+        existing = await session.execute(select(Role).where(Role.name == name))
+        if existing.scalar_one_or_none() is not None:
+            raise ServiceError(f"A role named {name!r} already exists", status_code=400)
+
+        available_permissions = dict(
+            (await session.execute(select(Permission.key, Permission.id))).all()
+        )
+        unknown_keys = [key for key in permission_keys if key not in available_permissions]
+        if unknown_keys:
+            raise ServiceError(f"Unknown permission key(s): {unknown_keys}", status_code=400)
+
+        role = Role(id=str(uuid.uuid4()), name=name, scope=scope, is_system=False)
+        session.add(role)
+        await session.flush()
+        for key in permission_keys:
+            session.add(RolePermission(role_id=role.id, permission_id=available_permissions[key]))
+        await session.commit()
+        await session.refresh(role)
+    logger.info("Custom role created: name=%s scope=%s permissions=%s", name, scope, permission_keys)
+    return role
+
+
+async def delete_role(role_id: str) -> None:
+    """Deletes a custom (non-system) role. Every existing grant of it
+    (UserPlatformRole/WorkspaceMembershipRole/RolePermission rows) cascades
+    via each table's ON DELETE CASCADE foreign key to roles.id - anyone
+    holding it simply loses it, no separate cleanup needed here."""
+    async with async_session_factory() as session:
+        role = await session.get(Role, role_id)
+        if role is None:
+            raise ServiceError("Role not found", status_code=404)
+        if role.is_system:
+            raise ServiceError("Built-in roles can't be deleted", status_code=400)
+        await session.delete(role)
+        await session.commit()
+    logger.info("Role deleted: id=%s name=%s", role_id, role.name)
+
+
+async def set_role_permission(role_id: str, permission_key: str, grant: bool) -> None:
+    """Adds or removes a single permission from a role - works on seeded
+    roles too (only deleting a seeded role is blocked, not editing what it
+    grants), so e.g. platform_admin's permission set can itself be tuned."""
+    async with async_session_factory() as session:
+        role = await session.get(Role, role_id)
+        if role is None:
+            raise ServiceError("Role not found", status_code=404)
+
+        permission = (
+            await session.execute(select(Permission).where(Permission.key == permission_key))
+        ).scalar_one_or_none()
+        if permission is None:
+            raise ServiceError(f"Unknown permission key: {permission_key!r}", status_code=400)
+
+        existing = await session.execute(
+            select(RolePermission).where(
+                RolePermission.role_id == role_id, RolePermission.permission_id == permission.id
+            )
+        )
+        grant_row = existing.scalar_one_or_none()
+        if grant and grant_row is None:
+            session.add(RolePermission(role_id=role_id, permission_id=permission.id))
+            await session.commit()
+        elif not grant and grant_row is not None:
+            await session.delete(grant_row)
+            await session.commit()
+    logger.info(
+        "Role permission %s: role_id=%s permission=%s",
+        "granted" if grant else "revoked",
+        role_id,
+        permission_key,
     )
 
 

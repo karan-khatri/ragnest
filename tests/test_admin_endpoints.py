@@ -171,3 +171,147 @@ async def test_patching_rag_settings_with_an_invalid_value_returns_400() -> None
     )
 
     assert response.status_code == 400
+
+
+async def test_normal_user_cannot_access_role_management() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "normal-role-user@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert client.get("/api/v1/admin/permissions", headers=headers).status_code == 403
+    assert client.get("/api/v1/admin/roles", headers=headers).status_code == 403
+    assert (
+        client.post(
+            "/api/v1/admin/roles",
+            json={"name": "custom", "scope": "workspace", "permissions": []},
+            headers=headers,
+        ).status_code
+        == 403
+    )
+
+
+async def test_admin_can_list_permissions_and_seeded_roles() -> None:
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "role-lister@example.com")
+    await _promote_to_admin("role-lister@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    permissions_response = client.get("/api/v1/admin/permissions", headers=headers)
+    assert permissions_response.status_code == 200
+    permission_keys = {p["key"] for p in permissions_response.json()["data"]}
+    assert "platform.roles.manage" in permission_keys
+    assert "workspace.manage" in permission_keys
+
+    roles_response = client.get("/api/v1/admin/roles", headers=headers)
+    assert roles_response.status_code == 200
+    roles_by_name = {r["name"]: r for r in roles_response.json()["data"]}
+    assert roles_by_name["platform_admin"]["is_system"] is True
+    assert "platform.roles.manage" in roles_by_name["platform_admin"]["permissions"]
+    assert roles_by_name["workspace_member"]["permissions"] == []
+
+
+async def test_admin_can_create_a_custom_role_and_grant_it_to_a_member() -> None:
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "role-creator@example.com")
+    _register_and_login(client, "role-recipient@example.com")
+    await _promote_to_admin("role-creator@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    create_response = client.post(
+        "/api/v1/admin/roles",
+        json={
+            "name": "workspace_document_deleter",
+            "scope": "workspace",
+            "permissions": ["workspace.documents.delete"],
+        },
+        headers=headers,
+    )
+    assert create_response.status_code == 200
+    role = create_response.json()["data"]
+    assert role["is_system"] is False
+    assert role["permissions"] == ["workspace.documents.delete"]
+
+    workspace_id = client.post(
+        "/api/v1/workspaces", json={"name": "Custom Role Test"}, headers=headers
+    ).json()["data"]["id"]
+    client.post(
+        f"/api/v1/workspaces/{workspace_id}/members",
+        json={"email": "role-recipient@example.com"},
+        headers=headers,
+    )
+    recipient_token = _register_and_login(client, "role-recipient@example.com")
+    recipient_headers = {"Authorization": f"Bearer {recipient_token}"}
+    recipient_id = client.get("/api/v1/auth/me", headers=recipient_headers).json()["data"]["id"]
+
+    promote_response = client.patch(
+        f"/api/v1/workspaces/{workspace_id}/members/{recipient_id}/role",
+        json={"role": "workspace_document_deleter", "grant": True},
+        headers=headers,
+    )
+    assert promote_response.status_code == 200
+
+    members = client.get(f"/api/v1/workspaces/{workspace_id}/members", headers=headers).json()["data"]
+    recipient_roles = next(m["roles"] for m in members if m["user_id"] == recipient_id)
+    assert "workspace_document_deleter" in recipient_roles
+
+
+async def test_admin_cannot_delete_a_seeded_role_but_can_delete_a_custom_one() -> None:
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "role-deleter@example.com")
+    await _promote_to_admin("role-deleter@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    seeded_role_id = next(
+        r["id"]
+        for r in client.get("/api/v1/admin/roles", headers=headers).json()["data"]
+        if r["name"] == "workspace_owner"
+    )
+    assert client.delete(f"/api/v1/admin/roles/{seeded_role_id}", headers=headers).status_code == 400
+
+    create_response = client.post(
+        "/api/v1/admin/roles",
+        json={"name": "throwaway_role", "scope": "workspace", "permissions": []},
+        headers=headers,
+    )
+    custom_role_id = create_response.json()["data"]["id"]
+
+    delete_response = client.delete(f"/api/v1/admin/roles/{custom_role_id}", headers=headers)
+    assert delete_response.status_code == 200
+
+    remaining_names = {r["name"] for r in client.get("/api/v1/admin/roles", headers=headers).json()["data"]}
+    assert "throwaway_role" not in remaining_names
+
+
+async def test_admin_can_toggle_a_permission_on_a_seeded_role() -> None:
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "role-permission-editor@example.com")
+    await _promote_to_admin("role-permission-editor@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    member_role_id = next(
+        r["id"]
+        for r in client.get("/api/v1/admin/roles", headers=headers).json()["data"]
+        if r["name"] == "workspace_member"
+    )
+
+    grant_response = client.patch(
+        f"/api/v1/admin/roles/{member_role_id}/permissions",
+        json={"permission": "workspace.documents.delete", "grant": True},
+        headers=headers,
+    )
+    assert grant_response.status_code == 200
+
+    roles_after_grant = client.get("/api/v1/admin/roles", headers=headers).json()["data"]
+    member_role = next(r for r in roles_after_grant if r["id"] == member_role_id)
+    assert "workspace.documents.delete" in member_role["permissions"]
+
+    revoke_response = client.patch(
+        f"/api/v1/admin/roles/{member_role_id}/permissions",
+        json={"permission": "workspace.documents.delete", "grant": False},
+        headers=headers,
+    )
+    assert revoke_response.status_code == 200
+
+    roles_after_revoke = client.get("/api/v1/admin/roles", headers=headers).json()["data"]
+    member_role = next(r for r in roles_after_revoke if r["id"] == member_role_id)
+    assert "workspace.documents.delete" not in member_role["permissions"]

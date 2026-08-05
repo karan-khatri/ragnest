@@ -2,18 +2,25 @@ from __future__ import annotations
 
 import pytest
 
+from app.core.exceptions import ServiceError
 from app.services.permissions import (
+    PLATFORM_ROLES_MANAGE,
     PLATFORM_USERS_MANAGE,
     WORKSPACE_MANAGE,
+    create_role,
+    delete_role,
     get_platform_permissions,
     get_platform_role_names,
     get_workspace_permissions,
     grant_platform_role,
     grant_workspace_role,
+    list_all_permissions,
+    list_all_roles,
     list_role_change_audit,
     revoke_platform_role,
     revoke_workspace_role,
     seed_rbac_defaults,
+    set_role_permission,
     user_has_platform_permission,
 )
 from app.services.users import create_user
@@ -27,6 +34,58 @@ async def test_seed_rbac_defaults_is_idempotent() -> None:
     # duplicate rows or raise a unique-constraint error.
     await seed_rbac_defaults()
     await seed_rbac_defaults()
+
+
+async def test_seed_rbac_defaults_reattaches_a_permission_missing_from_an_existing_seeded_role() -> None:
+    # Simulates a role that already existed before platform.roles.manage was
+    # added to _PLATFORM_ADMIN_PERMISSIONS in code - re-seeding must notice
+    # the gap and attach it, not silently skip because the role row exists.
+    roles = await list_all_roles()
+    admin_role_id = next(role.id for role, _ in roles if role.name == "platform_admin")
+
+    await set_role_permission(admin_role_id, PLATFORM_ROLES_MANAGE, grant=False)
+    roles = await list_all_roles()
+    assert PLATFORM_ROLES_MANAGE not in next(perms for role, perms in roles if role.id == admin_role_id)
+
+    await seed_rbac_defaults()
+
+    roles = await list_all_roles()
+    assert PLATFORM_ROLES_MANAGE in next(perms for role, perms in roles if role.id == admin_role_id)
+
+
+async def test_list_all_permissions_includes_the_seeded_set() -> None:
+    permissions = await list_all_permissions()
+    assert PLATFORM_ROLES_MANAGE in {p.key for p in permissions}
+
+
+async def test_create_custom_role_rejects_unknown_permission_keys() -> None:
+    with pytest.raises(ServiceError):
+        await create_role("bad-role", "workspace", ["not.a.real.permission"])
+
+
+async def test_create_custom_role_rejects_a_duplicate_name() -> None:
+    await create_role("duplicate-name", "workspace", [])
+    with pytest.raises(ServiceError):
+        await create_role("duplicate-name", "platform", [])
+
+
+async def test_delete_role_rejects_seeded_roles() -> None:
+    roles = await list_all_roles()
+    seeded_role = next(role for role, _ in roles if role.name == "workspace_owner")
+    with pytest.raises(ServiceError):
+        await delete_role(seeded_role.id)
+
+
+async def test_set_role_permission_grants_and_revokes() -> None:
+    role = await create_role("toggle-target", "workspace", [])
+
+    await set_role_permission(role.id, WORKSPACE_MANAGE, grant=True)
+    roles = await list_all_roles()
+    assert WORKSPACE_MANAGE in next(perms for r, perms in roles if r.id == role.id)
+
+    await set_role_permission(role.id, WORKSPACE_MANAGE, grant=False)
+    roles = await list_all_roles()
+    assert WORKSPACE_MANAGE not in next(perms for r, perms in roles if r.id == role.id)
 
 
 async def test_new_user_has_no_platform_permissions_by_default() -> None:
