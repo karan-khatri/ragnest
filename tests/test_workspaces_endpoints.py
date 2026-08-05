@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -14,6 +16,96 @@ def _register_and_login(client: TestClient, email: str, password: str = "superse
         "/api/v1/auth/login", data={"username": email, "password": password}
     )
     return login_response.json()["access_token"]  # type: ignore[no-any-return]
+
+
+def test_owner_can_rename_and_delete_an_empty_workspace() -> None:
+    client = TestClient(app)
+    owner_token = _register_and_login(client, "ws-rename-owner@example.com")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    workspace_id = client.post(
+        "/api/v1/workspaces", json={"name": "Original Name"}, headers=owner_headers
+    ).json()["data"]["id"]
+
+    rename_response = client.patch(
+        f"/api/v1/workspaces/{workspace_id}", json={"name": "New Name"}, headers=owner_headers
+    )
+    assert rename_response.status_code == 200
+    assert rename_response.json()["data"]["name"] == "New Name"
+
+    delete_response = client.delete(f"/api/v1/workspaces/{workspace_id}", headers=owner_headers)
+    assert delete_response.status_code == 200
+
+    remaining_ids = {w["id"] for w in client.get("/api/v1/workspaces", headers=owner_headers).json()["data"]}
+    assert workspace_id not in remaining_ids
+
+    # A deleted workspace's membership no longer grants access to anything.
+    assert (
+        client.get(f"/api/v1/workspaces/{workspace_id}/members", headers=owner_headers).status_code
+        == 404
+    )
+
+
+def test_non_owner_cannot_rename_or_delete_a_workspace() -> None:
+    client = TestClient(app)
+    owner_token = _register_and_login(client, "ws-perm-owner@example.com")
+    _register_and_login(client, "ws-perm-member@example.com")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    workspace_id = client.post(
+        "/api/v1/workspaces", json={"name": "Guarded"}, headers=owner_headers
+    ).json()["data"]["id"]
+    client.post(
+        f"/api/v1/workspaces/{workspace_id}/members",
+        json={"email": "ws-perm-member@example.com"},
+        headers=owner_headers,
+    )
+    member_token = _register_and_login(client, "ws-perm-member@example.com")
+    member_headers = {"Authorization": f"Bearer {member_token}"}
+
+    assert (
+        client.patch(
+            f"/api/v1/workspaces/{workspace_id}", json={"name": "Hijacked"}, headers=member_headers
+        ).status_code
+        == 403
+    )
+    assert client.delete(f"/api/v1/workspaces/{workspace_id}", headers=member_headers).status_code == 403
+
+
+def test_deleting_a_workspace_cascades_to_its_conversations_and_documents() -> None:
+    client = TestClient(app)
+    owner_token = _register_and_login(client, "cascade-owner@example.com")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    workspace_id = client.post(
+        "/api/v1/workspaces", json={"name": "Cascade Test"}, headers=owner_headers
+    ).json()["data"]["id"]
+
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=owner_headers
+    ).json()["data"]["id"]
+    upload = client.post(
+        "/api/v1/pdfs/presign",
+        json={"workspace_id": workspace_id, "file_names": ["cascade.pdf"]},
+        headers=owner_headers,
+    ).json()["data"][0]
+
+    fake_storage = MagicMock()
+    fake_storage.delete_object = AsyncMock()
+    fake_vector_store = MagicMock()
+    fake_vector_store.delete_chunks_for_document = AsyncMock()
+
+    with (
+        patch("app.services.documents.get_storage", return_value=fake_storage),
+        patch("app.services.documents.get_vector_store", return_value=fake_vector_store),
+    ):
+        response = client.delete(f"/api/v1/workspaces/{workspace_id}", headers=owner_headers)
+
+    assert response.status_code == 200
+    fake_storage.delete_object.assert_awaited_once()
+    fake_vector_store.delete_chunks_for_document.assert_awaited_once_with(upload["document_id"])
+
+    assert client.get(f"/api/v1/conversations/{conversation_id}", headers=owner_headers).status_code == 404
+    assert client.get(f"/api/v1/pdfs/{upload['document_id']}", headers=owner_headers).status_code == 404
 
 
 def test_registration_auto_creates_a_personal_workspace() -> None:

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 
 from app.db.models import Conversation, Message
 from app.db.session import async_session_factory
+from app.services.documents import delete_document, list_documents_for_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +31,11 @@ async def create_conversation(user_id: str, workspace_id: str) -> Conversation:
 async def get_conversation_for_user(conversation_id: str, user_id: str) -> Conversation | None:
     async with async_session_factory() as session:
         conversation = await session.get(Conversation, conversation_id)
-        if conversation is None or conversation.user_id != user_id:
+        if (
+            conversation is None
+            or conversation.user_id != user_id
+            or conversation.deleted_at is not None
+        ):
             return None
         return conversation
 
@@ -38,10 +44,23 @@ async def list_conversations_for_user(user_id: str) -> list[Conversation]:
     async with async_session_factory() as session:
         result = await session.execute(
             select(Conversation)
-            .where(Conversation.user_id == user_id)
+            .where(Conversation.user_id == user_id, Conversation.deleted_at.is_(None))
             .order_by(Conversation.updated_at.desc())
         )
         return list(result.scalars().all())
+
+
+async def list_conversation_ids_for_workspace(workspace_id: str) -> list[str]:
+    """Every non-deleted conversation in a workspace, regardless of owner -
+    used by delete_workspace()'s cascade, not by any user-facing listing
+    (conversations are otherwise strictly private to their creator)."""
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(Conversation.id).where(
+                Conversation.workspace_id == workspace_id, Conversation.deleted_at.is_(None)
+            )
+        )
+        return [row[0] for row in result.all()]
 
 
 async def add_message(
@@ -88,3 +107,26 @@ async def update_title(conversation_id: str, title: str) -> None:
         conversation.title = title
         await session.commit()
     logger.info("Conversation title updated: id=%s title=%r", conversation_id, title)
+
+
+async def delete_conversation(conversation_id: str) -> None:
+    """Soft-deletes the conversation, then cascades to purge any documents
+    scoped privately to it (those are only reachable through the
+    conversation, so they'd otherwise be orphaned). Idempotent."""
+    async with async_session_factory() as session:
+        conversation = await session.get(Conversation, conversation_id)
+        if conversation is None or conversation.deleted_at is not None:
+            return
+        workspace_id = conversation.workspace_id
+        conversation.deleted_at = datetime.now(timezone.utc)
+        await session.commit()
+
+    scoped_documents = await list_documents_for_workspace(workspace_id, conversation_id=conversation_id)
+    for document in scoped_documents:
+        await delete_document(document.id)
+
+    logger.info(
+        "Conversation deleted: id=%s (cascaded %d conversation-scoped document(s))",
+        conversation_id,
+        len(scoped_documents),
+    )

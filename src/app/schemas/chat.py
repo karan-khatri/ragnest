@@ -13,6 +13,10 @@ class CreateConversationRequest(BaseModel):
     workspace_id: str
 
 
+class UpdateConversationRequest(BaseModel):
+    title: str | None = None
+
+
 class Citation(BaseModel):
     document: str
     page: int | None

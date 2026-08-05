@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import datetime, timezone
 
 from sqlalchemy import func, select
 
@@ -55,7 +56,7 @@ async def list_workspaces_for_user(user_id: str) -> list[Workspace]:
         result = await session.execute(
             select(Workspace)
             .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Workspace.id)
-            .where(WorkspaceMembership.user_id == user_id)
+            .where(WorkspaceMembership.user_id == user_id, Workspace.deleted_at.is_(None))
             .order_by(Workspace.created_at.asc())
         )
         return list(result.scalars().all())
@@ -66,6 +67,7 @@ async def list_all_workspaces_with_member_counts() -> list[tuple[Workspace, int]
         result = await session.execute(
             select(Workspace, func.count(WorkspaceMembership.id))
             .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Workspace.id)
+            .where(Workspace.deleted_at.is_(None))
             .group_by(Workspace.id)
             .order_by(Workspace.created_at.asc())
         )
@@ -73,11 +75,16 @@ async def list_all_workspaces_with_member_counts() -> list[tuple[Workspace, int]
 
 
 async def get_membership(workspace_id: str, user_id: str) -> WorkspaceMembership | None:
+    # Joined against Workspace so a deleted workspace's memberships stop
+    # granting access, without needing every caller to check separately.
     async with async_session_factory() as session:
         result = await session.execute(
-            select(WorkspaceMembership).where(
+            select(WorkspaceMembership)
+            .join(Workspace, Workspace.id == WorkspaceMembership.workspace_id)
+            .where(
                 WorkspaceMembership.workspace_id == workspace_id,
                 WorkspaceMembership.user_id == user_id,
+                Workspace.deleted_at.is_(None),
             )
         )
         return result.scalar_one_or_none()
@@ -160,3 +167,31 @@ async def remove_member(workspace_id: str, user_id: str) -> None:
         await session.delete(membership)
         await session.commit()
     logger.info("Member removed: workspace_id=%s user_id=%s", workspace_id, user_id)
+
+
+async def rename_workspace(workspace_id: str, name: str) -> Workspace:
+    async with async_session_factory() as session:
+        workspace = await session.get(Workspace, workspace_id)
+        if workspace is None:
+            raise ServiceError("Workspace not found", status_code=404)
+        workspace.name = name
+        await session.commit()
+        await session.refresh(workspace)
+    logger.info("Workspace renamed: id=%s name=%r", workspace_id, name)
+    return workspace
+
+
+async def delete_workspace(workspace_id: str) -> None:
+    """Soft-deletes the workspace row itself. Does NOT cascade to its
+    conversations/documents - that orchestration lives in the DELETE
+    /workspaces/{id} endpoint (api/v1/endpoints/workspaces.py), which already
+    imports services.conversations and services.documents; doing it here
+    would create a circular import (documents.py imports is_member from this
+    module). Idempotent."""
+    async with async_session_factory() as session:
+        workspace = await session.get(Workspace, workspace_id)
+        if workspace is None or workspace.deleted_at is not None:
+            return
+        workspace.deleted_at = datetime.now(timezone.utc)
+        await session.commit()
+    logger.info("Workspace deleted: id=%s", workspace_id)

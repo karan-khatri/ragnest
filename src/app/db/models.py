@@ -50,6 +50,10 @@ class Workspace(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
+    # Soft delete: the row (and everything that references it) is recoverable
+    # at the DB level, but delete_workspace() purges the underlying S3
+    # objects/Weaviate vectors immediately - see docs/DECISIONS.md.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class WorkspaceMembership(Base):
@@ -90,6 +94,10 @@ class Document(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
+    # Soft delete - see delete_document() in services/documents.py and
+    # docs/DECISIONS.md. The S3 object and Weaviate vectors are purged
+    # immediately on delete; only this row (and its history) survives.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Conversation(Base):
@@ -107,6 +115,8 @@ class Conversation(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
+    # Soft delete - see delete_conversation() in services/conversations.py.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Message(Base):

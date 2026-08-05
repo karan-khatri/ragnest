@@ -18,11 +18,13 @@ from app.schemas.chat import (
     CreateConversationRequest,
     MessageResponse,
     SendMessageRequest,
+    UpdateConversationRequest,
 )
 from app.schemas.response import APIResponse
 from app.services.conversations import (
     add_message,
     create_conversation,
+    delete_conversation,
     get_conversation_for_user,
     get_messages,
     list_conversations_for_user,
@@ -90,6 +92,44 @@ async def get_conversation(
         messages=[MessageResponse.model_validate(message) for message in messages],
     )
     return success_response(data=detail, message="Conversation retrieved")
+
+
+@router.patch(
+    "/conversations/{conversation_id}",
+    response_model=APIResponse[ConversationResponse],
+    summary="Rename a conversation (owner only)",
+)
+async def patch_conversation(
+    conversation_id: str, payload: UpdateConversationRequest, user: User = Depends(get_current_user)
+) -> APIResponse[ConversationResponse]:
+    conversation = await get_conversation_for_user(conversation_id, user.id)
+    if conversation is None:
+        raise ServiceError("Conversation not found", status_code=404)
+
+    if payload.title is not None:
+        await update_title(conversation_id, payload.title)
+        conversation = await get_conversation_for_user(conversation_id, user.id)
+        assert conversation is not None
+
+    return success_response(
+        data=ConversationResponse.model_validate(conversation), message="Conversation updated"
+    )
+
+
+@router.delete(
+    "/conversations/{conversation_id}",
+    response_model=APIResponse[None],
+    summary="Delete a conversation (owner only)",
+)
+async def delete_conversation_endpoint(
+    conversation_id: str, user: User = Depends(get_current_user)
+) -> APIResponse[None]:
+    conversation = await get_conversation_for_user(conversation_id, user.id)
+    if conversation is None:
+        raise ServiceError("Conversation not found", status_code=404)
+
+    await delete_conversation(conversation_id)
+    return success_response(data=None, message="Conversation deleted")
 
 
 @router.post(

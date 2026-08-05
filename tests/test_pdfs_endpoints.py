@@ -1,11 +1,29 @@
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
 
 pytestmark = pytest.mark.usefixtures("test_db")
+
+
+def _mock_document_deletion_infra():
+    """delete_document() (services/documents.py) purges the real S3 object
+    and Weaviate vectors - mocked here so endpoint tests don't need LocalStack
+    or a live Weaviate connection, matching test_pdf_worker.py's pattern."""
+    fake_storage = MagicMock()
+    fake_storage.delete_object = AsyncMock()
+    fake_vector_store = MagicMock()
+    fake_vector_store.delete_chunks_for_document = AsyncMock()
+    return (
+        patch("app.services.documents.get_storage", return_value=fake_storage),
+        patch("app.services.documents.get_vector_store", return_value=fake_vector_store),
+        fake_storage,
+        fake_vector_store,
+    )
 
 
 def _register_and_login(client: TestClient, email: str, password: str = "supersecret1") -> str:
@@ -104,3 +122,85 @@ def test_conversation_scoped_upload_is_not_visible_workspace_wide() -> None:
         f"/api/v1/conversations/{conversation['id']}/pdfs", headers=headers
     ).json()["data"]
     assert {doc["original_filename"] for doc in conversation_docs} == {"private.pdf"}
+
+
+def test_uploader_can_delete_their_own_document() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "deleter@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+
+    upload = client.post(
+        "/api/v1/pdfs/presign",
+        json={"workspace_id": workspace_id, "file_names": ["delete-me.pdf"]},
+        headers=headers,
+    ).json()["data"][0]
+    document_id = upload["document_id"]
+
+    patch_storage, patch_vector_store, fake_storage, fake_vector_store = _mock_document_deletion_infra()
+    with patch_storage, patch_vector_store:
+        response = client.delete(f"/api/v1/pdfs/{document_id}", headers=headers)
+
+    assert response.status_code == 200
+    fake_storage.delete_object.assert_awaited_once()
+    fake_vector_store.delete_chunks_for_document.assert_awaited_once_with(document_id)
+
+    listing = client.get(
+        "/api/v1/pdfs", params={"workspace_id": workspace_id}, headers=headers
+    ).json()["data"]
+    assert document_id not in {doc["id"] for doc in listing}
+
+    status_response = client.get(f"/api/v1/pdfs/{document_id}", headers=headers)
+    assert status_response.status_code == 404
+
+
+def test_deleting_a_document_is_idempotent() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "double-deleter@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+
+    upload = client.post(
+        "/api/v1/pdfs/presign",
+        json={"workspace_id": workspace_id, "file_names": ["once.pdf"]},
+        headers=headers,
+    ).json()["data"][0]
+    document_id = upload["document_id"]
+
+    patch_storage, patch_vector_store, fake_storage, _ = _mock_document_deletion_infra()
+    with patch_storage, patch_vector_store:
+        first = client.delete(f"/api/v1/pdfs/{document_id}", headers=headers)
+        # A second delete of an already-deleted (now 404) document is a
+        # not-found, not a 500 - and must not attempt to purge storage again.
+        second = client.delete(f"/api/v1/pdfs/{document_id}", headers=headers)
+
+    assert first.status_code == 200
+    assert second.status_code == 404
+    fake_storage.delete_object.assert_awaited_once()
+
+
+def test_non_uploader_without_delete_permission_cannot_delete_a_shared_document() -> None:
+    client = TestClient(app)
+    owner_token = _register_and_login(client, "shared-doc-owner@example.com")
+    _register_and_login(client, "shared-doc-member@example.com")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    team_workspace_id = client.post(
+        "/api/v1/workspaces", json={"name": "Shared Docs"}, headers=owner_headers
+    ).json()["data"]["id"]
+    client.post(
+        f"/api/v1/workspaces/{team_workspace_id}/members",
+        json={"email": "shared-doc-member@example.com"},
+        headers=owner_headers,
+    )
+    upload = client.post(
+        "/api/v1/pdfs/presign",
+        json={"workspace_id": team_workspace_id, "file_names": ["owners.pdf"]},
+        headers=owner_headers,
+    ).json()["data"][0]
+
+    member_token = _register_and_login(client, "shared-doc-member@example.com")
+    member_headers = {"Authorization": f"Bearer {member_token}"}
+
+    forbidden = client.delete(f"/api/v1/pdfs/{upload['document_id']}", headers=member_headers)
+    assert forbidden.status_code == 403

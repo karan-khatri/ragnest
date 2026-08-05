@@ -46,6 +46,56 @@ def test_create_list_and_get_conversation() -> None:
     assert detail_response.json()["data"]["messages"] == []
 
 
+def test_owner_can_rename_and_delete_their_conversation() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "renamer@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=headers
+    ).json()["data"]["id"]
+
+    rename_response = client.patch(
+        f"/api/v1/conversations/{conversation_id}", json={"title": "Renamed"}, headers=headers
+    )
+    assert rename_response.status_code == 200
+    assert rename_response.json()["data"]["title"] == "Renamed"
+
+    delete_response = client.delete(f"/api/v1/conversations/{conversation_id}", headers=headers)
+    assert delete_response.status_code == 200
+
+    # Deleted conversations disappear from both list and direct lookup.
+    assert conversation_id not in {
+        c["id"] for c in client.get("/api/v1/conversations", headers=headers).json()["data"]
+    }
+    assert client.get(f"/api/v1/conversations/{conversation_id}", headers=headers).status_code == 404
+
+
+def test_a_user_cannot_rename_or_delete_someone_elses_conversation() -> None:
+    client = TestClient(app)
+    owner_token = _register_and_login(client, "convo-owner@example.com")
+    outsider_token = _register_and_login(client, "convo-outsider@example.com")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    outsider_headers = {"Authorization": f"Bearer {outsider_token}"}
+    workspace_id = _personal_workspace_id(client, owner_headers)
+
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=owner_headers
+    ).json()["data"]["id"]
+
+    assert (
+        client.patch(
+            f"/api/v1/conversations/{conversation_id}", json={"title": "Hijacked"}, headers=outsider_headers
+        ).status_code
+        == 404
+    )
+    assert (
+        client.delete(f"/api/v1/conversations/{conversation_id}", headers=outsider_headers).status_code
+        == 404
+    )
+
+
 def test_get_conversation_owned_by_another_user_returns_404() -> None:
     client = TestClient(app)
     token_a = _register_and_login(client, "user-a@example.com")

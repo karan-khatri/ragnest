@@ -137,6 +137,23 @@ class WeaviateStore:
         logger.info("FETCH BY INDEX returned %d result(s)", len(results))
         return results
 
+    async def delete_chunks_for_document(self, document_id: str) -> None:
+        """Purges every chunk belonging to a document - called by
+        delete_document() (services/documents.py) when a document is deleted.
+        This is immediate and permanent (unlike the Postgres row, which is
+        soft-deleted) - there's no undelete-with-vector-restore flow."""
+        logger.info("DELETE CHUNKS request: document_id=%s", document_id)
+
+        def _delete() -> int:
+            collection = self._client.collections.get(self._collection_name)
+            result = collection.data.delete_many(
+                where=Filter.by_property("document_id").equal(document_id)
+            )
+            return result.successful
+
+        deleted_count = await asyncio.to_thread(_delete)
+        logger.info("DELETE CHUNKS deleted %d chunk(s) for document_id=%s", deleted_count, document_id)
+
     def _scope_filter(self, workspace_id: str, conversation_id: str | None) -> Filter:
         # Retrieval scope: this workspace's shared docs (conversation_id is
         # null) plus this specific conversation's own private docs, if any.

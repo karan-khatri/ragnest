@@ -17,9 +17,11 @@ from app.schemas.response import APIResponse
 from app.services.conversations import get_conversation_for_user
 from app.services.documents import (
     create_document,
+    delete_document,
     get_document_for_workspace_member,
     list_documents_for_workspace,
 )
+from app.services.permissions import WORKSPACE_DOCUMENTS_DELETE, user_has_workspace_permission
 from app.services.storage import get_storage
 from app.services.workspaces import is_member
 
@@ -90,6 +92,26 @@ async def get_pdf_status(
     return success_response(
         data=DocumentStatus.model_validate(document), message="Document status retrieved"
     )
+
+
+@router.delete(
+    "/pdfs/{document_id}",
+    response_model=APIResponse[None],
+    summary="Delete a document (uploader, or requires workspace.documents.delete)",
+)
+async def delete_pdf(
+    document_id: str, user: User = Depends(get_current_user)
+) -> APIResponse[None]:
+    document = await get_document_for_workspace_member(document_id, user.id)
+    if document is None:
+        raise ServiceError("Document not found", status_code=404)
+    if document.user_id != user.id and not await user_has_workspace_permission(
+        user.id, document.workspace_id, WORKSPACE_DOCUMENTS_DELETE
+    ):
+        raise ServiceError("You don't have permission to delete this document", status_code=403)
+
+    await delete_document(document_id)
+    return success_response(data=None, message="Document deleted")
 
 
 @router.post(

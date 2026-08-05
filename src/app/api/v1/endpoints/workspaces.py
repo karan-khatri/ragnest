@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends
 
 from app.api.deps import get_current_user
@@ -13,8 +15,12 @@ from app.schemas.workspace import (
     UpdateMembershipRoleRequest,
     WorkspaceCreate,
     WorkspaceResponse,
+    WorkspaceUpdate,
 )
+from app.services.conversations import delete_conversation, list_conversation_ids_for_workspace
+from app.services.documents import delete_document, list_all_documents_for_workspace
 from app.services.permissions import (
+    WORKSPACE_MANAGE,
     WORKSPACE_MEMBERS_MANAGE,
     grant_workspace_role,
     revoke_workspace_role,
@@ -23,11 +29,15 @@ from app.services.permissions import (
 from app.services.workspaces import (
     add_member,
     create_workspace,
+    delete_workspace,
     get_membership,
     list_members,
     list_workspaces_for_user,
     remove_member,
+    rename_workspace,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -59,6 +69,56 @@ async def list_my_workspaces(
         data=[WorkspaceResponse.model_validate(w) for w in workspaces],
         message="Workspaces retrieved",
     )
+
+
+@router.patch(
+    "/workspaces/{workspace_id}",
+    response_model=APIResponse[WorkspaceResponse],
+    summary="Rename a workspace (requires workspace.manage)",
+)
+async def patch_workspace(
+    workspace_id: str, payload: WorkspaceUpdate, user: User = Depends(get_current_user)
+) -> APIResponse[WorkspaceResponse]:
+    if await get_membership(workspace_id, user.id) is None:
+        raise ServiceError("Workspace not found", status_code=404)
+    if not await user_has_workspace_permission(user.id, workspace_id, WORKSPACE_MANAGE):
+        raise ServiceError("You don't have permission to manage this workspace", status_code=403)
+
+    workspace = await rename_workspace(workspace_id, payload.name)
+    return success_response(data=WorkspaceResponse.model_validate(workspace), message="Workspace renamed")
+
+
+@router.delete(
+    "/workspaces/{workspace_id}",
+    response_model=APIResponse[None],
+    summary="Delete a workspace and everything in it (requires workspace.manage)",
+)
+async def delete_workspace_endpoint(
+    workspace_id: str, user: User = Depends(get_current_user)
+) -> APIResponse[None]:
+    if await get_membership(workspace_id, user.id) is None:
+        raise ServiceError("Workspace not found", status_code=404)
+    if not await user_has_workspace_permission(user.id, workspace_id, WORKSPACE_MANAGE):
+        raise ServiceError("You don't have permission to manage this workspace", status_code=403)
+
+    # Cascade: every conversation (which itself cascades to its own scoped
+    # documents), then any remaining workspace-shared documents, then the
+    # workspace row itself. delete_document()/delete_conversation() are both
+    # idempotent, so overlap between these two passes is harmless.
+    conversation_ids = await list_conversation_ids_for_workspace(workspace_id)
+    for conversation_id in conversation_ids:
+        await delete_conversation(conversation_id)
+
+    documents = await list_all_documents_for_workspace(workspace_id)
+    for document in documents:
+        await delete_document(document.id)
+
+    await delete_workspace(workspace_id)
+    logger.warning(
+        "Workspace deleted: id=%s by user_id=%s (cascaded %d conversation(s), %d document(s))",
+        workspace_id, user.id, len(conversation_ids), len(documents),
+    )
+    return success_response(data=None, message="Workspace deleted")
 
 
 @router.get(

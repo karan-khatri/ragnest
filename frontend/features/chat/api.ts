@@ -54,3 +54,39 @@ export function useCreateConversation() {
     },
   })
 }
+
+export function useRenameConversation() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ conversationId, title }: { conversationId: string; title: string }) => {
+      const response = await api.PATCH("/api/v1/conversations/{conversation_id}", {
+        params: { path: { conversation_id: conversationId } },
+        body: { title },
+      })
+      if (response.error || !response.data?.data) {
+        throw new Error(extractErrorMessage(response.error, "Could not rename conversation"))
+      }
+      return response.data.data
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["conversations"] })
+    },
+  })
+}
+
+export function useDeleteConversation() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (conversationId: string): Promise<void> => {
+      const response = await api.DELETE("/api/v1/conversations/{conversation_id}", {
+        params: { path: { conversation_id: conversationId } },
+      })
+      if (response.error) {
+        throw new Error(extractErrorMessage(response.error, "Could not delete conversation"))
+      }
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["conversations"] })
+    },
+  })
+}

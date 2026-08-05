@@ -1,5 +1,6 @@
 "use client"
 
+import { useState } from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import {
@@ -8,13 +9,21 @@ import {
   ListOrdered,
   LogOut,
   MessageSquare,
+  MoreHorizontal,
+  Pencil,
   Plus,
   Settings,
   Shield,
+  Trash2,
   User,
+  Users,
 } from "lucide-react"
+import { toast } from "sonner"
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import { Button } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,8 +31,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
-import { useConversations } from "@/features/chat/api"
+import {
+  type Conversation,
+  useConversations,
+  useDeleteConversation,
+  useRenameConversation,
+} from "@/features/chat/api"
 import { logout } from "@/features/auth/api"
 import { useAuthStore } from "@/features/auth/store"
 import { WorkspaceSwitcher } from "@/features/workspaces/workspace-switcher"
@@ -33,6 +48,7 @@ import { deriveConversationTitle, formatRelativeTime } from "@/lib/utils"
 const navItems = [
   { label: "Chat", href: "/chat", icon: MessageSquare },
   { label: "Documents", href: "/documents", icon: FileText },
+  { label: "Workspace", href: "/settings/workspace", icon: Users },
 ]
 
 export function Sidebar() {
@@ -124,29 +140,13 @@ export function Sidebar() {
           </div>
         ) : conversations && conversations.length > 0 ? (
           <ul className="flex flex-col gap-0.5">
-            {conversations.map((conversation) => {
-              const active = pathname === `/chat/${conversation.id}`
-              return (
-                <li key={conversation.id}>
-                  <Link
-                    href={`/chat/${conversation.id}`}
-                    aria-current={active ? "true" : undefined}
-                    className={
-                      active
-                        ? "flex items-center gap-2 rounded-lg bg-sidebar-accent px-3 py-2 text-sidebar-accent-foreground"
-                        : "flex items-center gap-2 rounded-lg px-3 py-2 text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
-                    }
-                  >
-                    <span className="min-w-0 flex-1 truncate text-sm">
-                      {deriveConversationTitle(conversation.title)}
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground/70">
-                      {formatRelativeTime(conversation.updated_at)}
-                    </span>
-                  </Link>
-                </li>
-              )
-            })}
+            {conversations.map((conversation) => (
+              <ConversationRow
+                key={conversation.id}
+                conversation={conversation}
+                active={pathname === `/chat/${conversation.id}`}
+              />
+            ))}
           </ul>
         ) : (
           <p className="px-3 text-sm text-muted-foreground">
@@ -189,5 +189,143 @@ export function Sidebar() {
         </DropdownMenu>
       </div>
     </aside>
+  )
+}
+
+function ConversationRow({
+  conversation,
+  active,
+}: {
+  readonly conversation: Conversation
+  readonly active: boolean
+}) {
+  const router = useRouter()
+  const [renameOpen, setRenameOpen] = useState(false)
+  const deleteConversation = useDeleteConversation()
+
+  async function handleDelete() {
+    try {
+      await deleteConversation.mutateAsync(conversation.id)
+      if (active) router.push("/chat")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete conversation")
+      throw err
+    }
+  }
+
+  return (
+    <li className="group/row relative">
+      <Link
+        href={`/chat/${conversation.id}`}
+        aria-current={active ? "true" : undefined}
+        className={
+          active
+            ? "flex items-center gap-2 rounded-lg bg-sidebar-accent py-2 pr-8 pl-3 text-sidebar-accent-foreground"
+            : "flex items-center gap-2 rounded-lg py-2 pr-8 pl-3 text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
+        }
+      >
+        <span className="min-w-0 flex-1 truncate text-sm">
+          {deriveConversationTitle(conversation.title)}
+        </span>
+        <span className="shrink-0 text-xs text-muted-foreground/70 group-hover/row:hidden">
+          {formatRelativeTime(conversation.updated_at)}
+        </span>
+      </Link>
+
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="absolute top-1/2 right-1.5 -translate-y-1/2 opacity-0 group-hover/row:opacity-100 data-[popup-open]:opacity-100"
+            aria-label={`Options for ${deriveConversationTitle(conversation.title)}`}
+          >
+            <MoreHorizontal className="size-3.5" aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={() => setRenameOpen(true)}>
+            <Pencil />
+            Rename
+          </DropdownMenuItem>
+          <ConfirmDialog
+            trigger={
+              <DropdownMenuItem
+                className="text-destructive [&_svg]:text-destructive"
+                onSelect={(event) => event.preventDefault()}
+              >
+                <Trash2 />
+                Delete
+              </DropdownMenuItem>
+            }
+            title="Delete conversation?"
+            description="This conversation and its messages will be permanently removed. This can't be undone."
+            onConfirm={handleDelete}
+          />
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <RenameConversationDialog
+        conversation={conversation}
+        open={renameOpen}
+        onOpenChange={setRenameOpen}
+      />
+    </li>
+  )
+}
+
+function RenameConversationDialog({
+  conversation,
+  open,
+  onOpenChange,
+}: {
+  readonly conversation: Conversation
+  readonly open: boolean
+  readonly onOpenChange: (open: boolean) => void
+}) {
+  const [title, setTitle] = useState(conversation.title ?? "")
+  const renameConversation = useRenameConversation()
+
+  function handleSubmit(event: React.FormEvent) {
+    event.preventDefault()
+    const trimmed = title.trim()
+    if (!trimmed) return
+
+    renameConversation.mutate(
+      { conversationId: conversation.id, title: trimmed },
+      {
+        onSuccess: () => onOpenChange(false),
+        onError: (error) => {
+          toast.error(error instanceof Error ? error.message : "Could not rename conversation")
+        },
+      },
+    )
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setTitle(conversation.title ?? "")
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Rename conversation</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          <Input
+            autoFocus
+            placeholder="Conversation title"
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+          <Button type="submit" disabled={!title.trim() || renameConversation.isPending}>
+            {renameConversation.isPending ? "Saving..." : "Save"}
+          </Button>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }

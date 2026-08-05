@@ -81,3 +81,16 @@ async def test_fetch_chunks_by_document_returns_empty_list_for_no_indices() -> N
 
     assert results == []
     fake_client.collections.get.assert_not_called()
+
+
+async def test_delete_chunks_for_document_deletes_by_document_id_filter() -> None:
+    store, fake_client = _fake_store()
+    fake_collection = MagicMock()
+    fake_collection.data.delete_many.return_value = MagicMock(successful=3)
+    fake_client.collections.get.return_value = fake_collection
+
+    await store.delete_chunks_for_document("doc-1")
+
+    fake_collection.data.delete_many.assert_called_once()
+    _, kwargs = fake_collection.data.delete_many.call_args
+    assert "where" in kwargs

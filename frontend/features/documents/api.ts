@@ -107,6 +107,24 @@ export function useConversationDocuments(conversationId: string | null) {
   })
 }
 
+export function useDeleteDocument() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (documentId: string): Promise<void> => {
+      const response = await api.DELETE("/api/v1/pdfs/{document_id}", {
+        params: { path: { document_id: documentId } },
+      })
+      if (response.error) {
+        throw new Error(extractErrorMessage(response.error, "Could not delete document"))
+      }
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["documents"] })
+      void queryClient.invalidateQueries({ queryKey: ["conversation-documents"] })
+    },
+  })
+}
+
 export function useInvalidateDocuments() {
   const queryClient = useQueryClient()
   return () => queryClient.invalidateQueries({ queryKey: ["documents"] })

@@ -1,13 +1,16 @@
 "use client"
 
 import Link from "next/link"
-import { FileText } from "lucide-react"
+import { FileText, Trash2 } from "lucide-react"
+import { toast } from "sonner"
 
+import { Button } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useWorkspaceStore } from "@/features/workspaces/store"
 import { formatRelativeTime } from "@/lib/utils"
 
-import { type DocumentStatus, useDocuments } from "./api"
+import { type DocumentStatus, useDeleteDocument, useDocuments } from "./api"
 import { DocumentStatusBadge } from "./status-badge"
 
 export function DocumentList() {
@@ -54,6 +57,7 @@ export function DocumentList() {
             <th className="pb-2 font-medium">Name</th>
             <th className="pb-2 font-medium">Status</th>
             <th className="pb-2 font-medium">Uploaded</th>
+            <th className="pb-2 font-medium" />
           </tr>
         </thead>
         <tbody>
@@ -66,7 +70,9 @@ export function DocumentList() {
   )
 }
 
-function DocumentRow({ document }: { document: DocumentStatus }) {
+function DocumentRow({ document }: { readonly document: DocumentStatus }) {
+  const deleteDocument = useDeleteDocument()
+
   return (
     <tr className="border-b border-border/60 last:border-0">
       <td className="py-3 pr-4">
@@ -82,6 +88,30 @@ function DocumentRow({ document }: { document: DocumentStatus }) {
         <DocumentStatusBadge status={document.status} />
       </td>
       <td className="py-3 text-muted-foreground">{formatRelativeTime(document.created_at)}</td>
+      <td className="py-3 text-right">
+        <ConfirmDialog
+          trigger={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-destructive"
+              aria-label={`Delete ${document.original_filename}`}
+            >
+              <Trash2 className="size-4" aria-hidden="true" />
+            </Button>
+          }
+          title="Delete document?"
+          description={`"${document.original_filename}" will be permanently removed from storage and search. This can't be undone.`}
+          onConfirm={async () => {
+            try {
+              await deleteDocument.mutateAsync(document.id)
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Could not delete document")
+              throw err
+            }
+          }}
+        />
+      </td>
     </tr>
   )
 }
