@@ -49,7 +49,7 @@ export default function AppLayout({ children }: Readonly<{ children: React.React
   return (
     <div className="flex h-svh overflow-hidden bg-background">
       <Sidebar />
-      <main className="flex min-w-0 flex-1 flex-col">{children}</main>
+      <main className="flex min-w-0 flex-1 flex-col overflow-y-auto">{children}</main>
     </div>
   )
 }
