@@ -1,20 +1,31 @@
 from __future__ import annotations
 
-from functools import lru_cache
-
-from app.core.config import get_settings
+from app.services.rag_settings import get_runtime_settings
 from app.services.reranker.base import RerankerProvider
 from app.services.reranker.cross_encoder import CrossEncoderReranker
 from app.services.reranker.noop import NoOpReranker
 
 __all__ = ["RerankerProvider", "get_reranker"]
 
+# Manual cache keyed by the actual runtime config (not @lru_cache, which
+# would never invalidate) - only reconstructs (and reloads the cross-encoder
+# model) when an admin has actually changed reranker_provider/rag_reranker_model
+# via /admin/rag-settings.
+_cached_key: tuple[str, str] | None = None
+_cached_instance: RerankerProvider | None = None
 
-@lru_cache
+
 def get_reranker() -> RerankerProvider:
-    settings = get_settings()
-    if settings.reranker_provider == "cross_encoder":
-        return CrossEncoderReranker()
-    if settings.reranker_provider == "none":
-        return NoOpReranker()
-    raise ValueError(f"Unsupported reranker provider: {settings.reranker_provider}")
+    global _cached_key, _cached_instance
+    settings = get_runtime_settings()
+    key = (settings.reranker_provider, settings.rag_reranker_model)
+    if key != _cached_key:
+        if settings.reranker_provider == "cross_encoder":
+            _cached_instance = CrossEncoderReranker(settings.rag_reranker_model)
+        elif settings.reranker_provider == "none":
+            _cached_instance = NoOpReranker()
+        else:
+            raise ValueError(f"Unsupported reranker provider: {settings.reranker_provider}")
+        _cached_key = key
+    assert _cached_instance is not None
+    return _cached_instance

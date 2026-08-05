@@ -108,3 +108,28 @@ class Message(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     citations: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class RagRuntimeSettings(Base):
+    """Single-row table (id is always "default") holding the currently active
+    LLM/chunking/embedding/reranker choices - overridable at runtime by an
+    admin via /admin/rag-settings, without restarting the app. See
+    app/services/rag_settings.py and docs/DECISIONS.md."""
+
+    __tablename__ = "rag_runtime_settings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default="default")
+    llm_provider: Mapped[str] = mapped_column(String(50), nullable=False)
+    llm_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    chunking_strategy: Mapped[str] = mapped_column(String(50), nullable=False)
+    embedding_provider: Mapped[str] = mapped_column(String(50), nullable=False)
+    ollama_embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    st_embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    reranker_provider: Mapped[str] = mapped_column(String(50), nullable=False)
+    rag_reranker_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )

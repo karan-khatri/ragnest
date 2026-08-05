@@ -5,7 +5,6 @@ import time
 
 from sentence_transformers import CrossEncoder
 
-from app.core.config import get_settings
 from app.core.logging import get_rag_pipeline_logger
 from app.services.reranker.base import RerankerProvider
 
@@ -13,9 +12,8 @@ logger = get_rag_pipeline_logger()
 
 
 class CrossEncoderReranker(RerankerProvider):
-    def __init__(self) -> None:
-        settings = get_settings()
-        self._model_name = settings.rag_reranker_model
+    def __init__(self, model: str) -> None:
+        self._model_name = model
         logger.info("RERANKER loading model %r", self._model_name)
         self._model = CrossEncoder(self._model_name)
         logger.info("RERANKER model %r loaded", self._model_name)

@@ -5,13 +5,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+import app.services.embeddings as embeddings_module
 from app.services.embeddings import EmbeddingError, get_embeddings
 from app.services.embeddings.ollama import OllamaEmbeddings
 from app.services.embeddings.sentence_transformer import SentenceTransformerEmbeddings
 
 
+def _reset_cache() -> None:
+    embeddings_module._cached_key = None
+    embeddings_module._cached_instance = None
+
+
 async def test_embed_returns_vector_on_success() -> None:
-    embeddings = OllamaEmbeddings()
+    embeddings = OllamaEmbeddings("mxbai-embed-large")
     embeddings._client.post = AsyncMock(  # type: ignore[method-assign]
         return_value=httpx.Response(200, json={"embedding": [0.1, 0.2]})
     )
@@ -22,7 +28,7 @@ async def test_embed_returns_vector_on_success() -> None:
 
 
 async def test_embed_raises_embedding_error_with_ollamas_own_detail() -> None:
-    embeddings = OllamaEmbeddings()
+    embeddings = OllamaEmbeddings("mxbai-embed-large")
     embeddings._client.post = AsyncMock(  # type: ignore[method-assign]
         return_value=httpx.Response(
             500, json={"error": "the input length exceeds the context length"}
@@ -40,7 +46,7 @@ async def test_sentence_transformer_embed_returns_vector() -> None:
     fake_model.encode.return_value = fake_vector
 
     with patch("app.services.embeddings.sentence_transformer.SentenceTransformer", return_value=fake_model):
-        embeddings = SentenceTransformerEmbeddings()
+        embeddings = SentenceTransformerEmbeddings("BAAI/bge-base-en-v1.5")
         vector = await embeddings.embed("hello")
 
     assert vector == [0.3, 0.4]
@@ -48,39 +54,53 @@ async def test_sentence_transformer_embed_returns_vector() -> None:
 
 
 def test_get_embeddings_returns_ollama_for_default_setting() -> None:
-    get_embeddings.cache_clear()
+    _reset_cache()
+    fake_settings = MagicMock(embedding_provider="ollama", ollama_embedding_model="mxbai-embed-large")
 
-    provider = get_embeddings()
+    with patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings):
+        provider = get_embeddings()
 
     assert isinstance(provider, OllamaEmbeddings)
-    get_embeddings.cache_clear()
+    _reset_cache()
 
 
 def test_get_embeddings_returns_sentence_transformers_when_configured() -> None:
-    get_embeddings.cache_clear()
+    _reset_cache()
     fake_settings = MagicMock(
         embedding_provider="sentence_transformers", st_embedding_model="BAAI/bge-base-en-v1.5"
     )
     fake_model = MagicMock()
 
     with (
-        patch("app.services.embeddings.get_settings", return_value=fake_settings),
+        patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings),
         patch("app.services.embeddings.sentence_transformer.SentenceTransformer", return_value=fake_model),
     ):
         provider = get_embeddings()
 
     assert isinstance(provider, SentenceTransformerEmbeddings)
-    get_embeddings.cache_clear()
+    _reset_cache()
 
 
 def test_get_embeddings_raises_for_unsupported_provider() -> None:
-    get_embeddings.cache_clear()
+    _reset_cache()
     fake_settings = MagicMock(embedding_provider="made-up-provider")
 
     with (
-        patch("app.services.embeddings.get_settings", return_value=fake_settings),
+        patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings),
         pytest.raises(ValueError, match="Unsupported embedding provider"),
     ):
         get_embeddings()
 
-    get_embeddings.cache_clear()
+    _reset_cache()
+
+
+def test_get_embeddings_reuses_the_cached_instance_when_config_is_unchanged() -> None:
+    _reset_cache()
+    fake_settings = MagicMock(embedding_provider="ollama", ollama_embedding_model="mxbai-embed-large")
+
+    with patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings):
+        first = get_embeddings()
+        second = get_embeddings()
+
+    assert first is second
+    _reset_cache()

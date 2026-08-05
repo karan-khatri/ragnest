@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.rag_settings import load_runtime_settings
 from app.services.users import get_user_by_email, update_user
 
 pytestmark = pytest.mark.usefixtures("test_db")
@@ -65,3 +66,71 @@ async def test_admin_can_see_all_workspaces_platform_wide() -> None:
     assert response.status_code == 200
     names = [workspace["name"] for workspace in response.json()["data"]]
     assert names == ["Personal", "Personal"]
+
+
+async def test_normal_user_cannot_access_rag_settings() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    token = _register_and_login(client, "normal-rag-user@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert client.get("/api/v1/admin/rag-settings", headers=headers).status_code == 403
+    assert (
+        client.patch(
+            "/api/v1/admin/rag-settings", json={"reranker_provider": "none"}, headers=headers
+        ).status_code
+        == 403
+    )
+
+
+async def test_admin_can_get_and_patch_rag_settings() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-rag@example.com")
+    await _promote_to_admin("admin-rag@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    get_response = client.get("/api/v1/admin/rag-settings", headers=headers)
+    assert get_response.status_code == 200
+    assert get_response.json()["data"]["reranker_provider"] == "cross_encoder"
+
+    patch_response = client.patch(
+        "/api/v1/admin/rag-settings", json={"reranker_provider": "none"}, headers=headers
+    )
+    assert patch_response.status_code == 200
+    assert patch_response.json()["data"]["reranker_provider"] == "none"
+    assert patch_response.json()["data"]["warning"] is None
+
+    confirm_response = client.get("/api/v1/admin/rag-settings", headers=headers)
+    assert confirm_response.json()["data"]["reranker_provider"] == "none"
+
+
+async def test_patching_embedding_provider_returns_a_reingestion_warning() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-embed@example.com")
+    await _promote_to_admin("admin-embed@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    response = client.patch(
+        "/api/v1/admin/rag-settings",
+        json={"embedding_provider": "sentence_transformers"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert "re-ingested" in response.json()["data"]["warning"]
+
+
+async def test_patching_rag_settings_with_an_invalid_value_returns_400() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-invalid@example.com")
+    await _promote_to_admin("admin-invalid@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    response = client.patch(
+        "/api/v1/admin/rag-settings", json={"llm_provider": "made-up"}, headers=headers
+    )
+
+    assert response.status_code == 400

@@ -10,9 +10,9 @@ from app.services.llm.base import LLMProvider
 
 
 class OllamaProvider(LLMProvider):
-    def __init__(self) -> None:
+    def __init__(self, model: str) -> None:
         settings = get_settings()
-        self._model = settings.llm_model
+        self._model = model
         self._temperature = settings.llm_temperature
         self._client = httpx.AsyncClient(base_url=settings.ollama_base_url, timeout=120.0)
 

@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import app.services.chunking as chunking_module
 from app.core.config import Settings
 from app.services.chunking import get_chunker
 from app.services.chunking.char import CharChunker
@@ -158,34 +159,53 @@ async def test_semantic_chunker_empty_input_returns_no_chunks() -> None:
     assert chunks == []
 
 
-def test_get_chunker_returns_char_chunker_for_default_setting() -> None:
-    get_chunker.cache_clear()
+def _reset_chunker_cache() -> None:
+    chunking_module._cached_key = None
+    chunking_module._cached_instance = None
 
-    chunker = get_chunker()
+
+def test_get_chunker_returns_char_chunker_for_default_setting() -> None:
+    _reset_chunker_cache()
+    fake_settings = MagicMock(chunking_strategy="char")
+
+    with patch("app.services.chunking.get_runtime_settings", return_value=fake_settings):
+        chunker = get_chunker()
 
     assert isinstance(chunker, CharChunker)
-    get_chunker.cache_clear()
+    _reset_chunker_cache()
 
 
 def test_get_chunker_returns_semantic_chunker_when_configured() -> None:
-    get_chunker.cache_clear()
+    _reset_chunker_cache()
     fake_settings = MagicMock(chunking_strategy="semantic")
 
-    with patch("app.services.chunking.get_settings", return_value=fake_settings):
+    with patch("app.services.chunking.get_runtime_settings", return_value=fake_settings):
         chunker = get_chunker()
 
     assert isinstance(chunker, SemanticChunker)
-    get_chunker.cache_clear()
+    _reset_chunker_cache()
 
 
 def test_get_chunker_raises_for_unsupported_strategy() -> None:
-    get_chunker.cache_clear()
+    _reset_chunker_cache()
     fake_settings = MagicMock(chunking_strategy="made-up-strategy")
 
     with (
-        patch("app.services.chunking.get_settings", return_value=fake_settings),
+        patch("app.services.chunking.get_runtime_settings", return_value=fake_settings),
         pytest.raises(ValueError, match="Unsupported chunking strategy"),
     ):
         get_chunker()
 
-    get_chunker.cache_clear()
+    _reset_chunker_cache()
+
+
+def test_get_chunker_reuses_the_cached_instance_when_strategy_is_unchanged() -> None:
+    _reset_chunker_cache()
+    fake_settings = MagicMock(chunking_strategy="char")
+
+    with patch("app.services.chunking.get_runtime_settings", return_value=fake_settings):
+        first = get_chunker()
+        second = get_chunker()
+
+    assert first is second
+    _reset_chunker_cache()

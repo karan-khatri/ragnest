@@ -23,6 +23,7 @@ async def test_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
     monkeypatch.setattr("app.services.documents.async_session_factory", session_factory)
     monkeypatch.setattr("app.services.conversations.async_session_factory", session_factory)
     monkeypatch.setattr("app.services.workspaces.async_session_factory", session_factory)
+    monkeypatch.setattr("app.services.rag_settings.async_session_factory", session_factory)
 
     yield
 

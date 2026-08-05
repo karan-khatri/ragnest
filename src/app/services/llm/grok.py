@@ -12,9 +12,9 @@ from app.services.llm.base import LLMProvider
 class GrokProvider(LLMProvider):
     """xAI's Grok, via its OpenAI-compatible chat completions API."""
 
-    def __init__(self) -> None:
+    def __init__(self, model: str) -> None:
         settings = get_settings()
-        self._model = settings.llm_model
+        self._model = model
         self._temperature = settings.llm_temperature
         self._client = httpx.AsyncClient(
             base_url=settings.grok_base_url,

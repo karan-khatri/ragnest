@@ -7,6 +7,8 @@ import type { components } from "@/lib/api/schema"
 
 export type AdminUser = components["schemas"]["AdminUserResponse"]
 export type AdminWorkspace = components["schemas"]["AdminWorkspaceResponse"]
+export type RagSettings = components["schemas"]["RagSettingsResponse"]
+export type UpdateRagSettings = components["schemas"]["UpdateRagSettingsRequest"]
 
 export function useAdminUsers() {
   return useQuery({
@@ -57,6 +59,35 @@ export function useAdminWorkspaces() {
         throw new Error(extractErrorMessage(response.error, "Could not load workspaces"))
       }
       return response.data.data
+    },
+  })
+}
+
+export function useRagSettings() {
+  return useQuery({
+    queryKey: ["admin", "rag-settings"],
+    queryFn: async (): Promise<RagSettings> => {
+      const response = await api.GET("/api/v1/admin/rag-settings")
+      if (response.error || !response.data?.data) {
+        throw new Error(extractErrorMessage(response.error, "Could not load RAG settings"))
+      }
+      return response.data.data
+    },
+  })
+}
+
+export function useUpdateRagSettings() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (changes: UpdateRagSettings): Promise<RagSettings> => {
+      const response = await api.PATCH("/api/v1/admin/rag-settings", { body: changes })
+      if (response.error || !response.data?.data) {
+        throw new Error(extractErrorMessage(response.error, "Could not update RAG settings"))
+      }
+      return response.data.data
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "rag-settings"] })
     },
   })
 }

@@ -26,3 +26,32 @@ class AdminWorkspaceResponse(BaseModel):
     created_by: str
     member_count: int
     created_at: datetime
+
+
+class RagSettingsResponse(BaseModel):
+    """llm_provider: 'ollama' | 'grok'. chunking_strategy: 'char' | 'semantic'.
+    embedding_provider: 'ollama' | 'sentence_transformers'. reranker_provider:
+    'cross_encoder' | 'none'. Model name fields are free text."""
+
+    llm_provider: str
+    llm_model: str
+    chunking_strategy: str
+    embedding_provider: str
+    ollama_embedding_model: str
+    st_embedding_model: str
+    reranker_provider: str
+    rag_reranker_model: str
+    updated_at: datetime
+    updated_by: str | None
+    warning: str | None = None
+
+
+class UpdateRagSettingsRequest(BaseModel):
+    llm_provider: str | None = None
+    llm_model: str | None = None
+    chunking_strategy: str | None = None
+    embedding_provider: str | None = None
+    ollama_embedding_model: str | None = None
+    st_embedding_model: str | None = None
+    reranker_provider: str | None = None
+    rag_reranker_model: str | None = None

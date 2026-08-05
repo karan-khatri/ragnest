@@ -13,6 +13,7 @@ from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.security import decode_token
 from app.db.migrations import run_migrations
+from app.services.rag_settings import load_runtime_settings
 from app.services.reranker import get_reranker
 from app.services.sqs import get_queue
 from app.services.storage import get_storage
@@ -36,6 +37,10 @@ def _caller_user_id(request: Request) -> str | None:
 
 async def _bootstrap_infra() -> None:
     await asyncio.to_thread(run_migrations)
+    # Must run after migrations (creates the table it reads) and before the
+    # eager get_reranker() warmup below, which now reads runtime settings
+    # instead of env-only Settings - see services/rag_settings.py.
+    await load_runtime_settings()
 
     storage = get_storage()
     queue = get_queue()

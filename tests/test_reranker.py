@@ -4,9 +4,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import app.services.reranker as reranker_module
 from app.services.reranker import get_reranker
 from app.services.reranker.cross_encoder import CrossEncoderReranker
 from app.services.reranker.noop import NoOpReranker
+
+
+def _reset_cache() -> None:
+    reranker_module._cached_key = None
+    reranker_module._cached_instance = None
 
 
 async def test_rerank_sorts_candidates_by_predicted_score_descending() -> None:
@@ -20,7 +26,7 @@ async def test_rerank_sorts_candidates_by_predicted_score_descending() -> None:
     fake_model.predict.return_value = [0.1, 0.9, 0.5]
 
     with patch("app.services.reranker.cross_encoder.CrossEncoder", return_value=fake_model):
-        reranker = CrossEncoderReranker()
+        reranker = CrossEncoderReranker("cross-encoder/ms-marco-MiniLM-L-6-v2")
         ranked = await reranker.rerank("some query", candidates)
 
     assert [c["id"] for c in ranked] == ["b", "c", "a"]
@@ -38,7 +44,7 @@ async def test_rerank_returns_empty_list_for_no_candidates() -> None:
     fake_model = MagicMock()
 
     with patch("app.services.reranker.cross_encoder.CrossEncoder", return_value=fake_model):
-        reranker = CrossEncoderReranker()
+        reranker = CrossEncoderReranker("cross-encoder/ms-marco-MiniLM-L-6-v2")
         ranked = await reranker.rerank("some query", [])
 
     assert ranked == []
@@ -63,35 +69,59 @@ async def test_noop_reranker_falls_back_to_rrf_score_for_citations() -> None:
 
 
 def test_get_reranker_returns_cross_encoder_for_default_setting() -> None:
-    get_reranker.cache_clear()
+    _reset_cache()
+    fake_settings = MagicMock(
+        reranker_provider="cross_encoder", rag_reranker_model="cross-encoder/ms-marco-MiniLM-L-6-v2"
+    )
     fake_model = MagicMock()
 
-    with patch("app.services.reranker.cross_encoder.CrossEncoder", return_value=fake_model):
+    with (
+        patch("app.services.reranker.get_runtime_settings", return_value=fake_settings),
+        patch("app.services.reranker.cross_encoder.CrossEncoder", return_value=fake_model),
+    ):
         provider = get_reranker()
 
     assert isinstance(provider, CrossEncoderReranker)
-    get_reranker.cache_clear()
+    _reset_cache()
 
 
 def test_get_reranker_returns_noop_when_configured() -> None:
-    get_reranker.cache_clear()
-    fake_settings = MagicMock(reranker_provider="none")
+    _reset_cache()
+    fake_settings = MagicMock(reranker_provider="none", rag_reranker_model="unused")
 
-    with patch("app.services.reranker.get_settings", return_value=fake_settings):
+    with patch("app.services.reranker.get_runtime_settings", return_value=fake_settings):
         provider = get_reranker()
 
     assert isinstance(provider, NoOpReranker)
-    get_reranker.cache_clear()
+    _reset_cache()
 
 
 def test_get_reranker_raises_for_unsupported_provider() -> None:
-    get_reranker.cache_clear()
-    fake_settings = MagicMock(reranker_provider="made-up-provider")
+    _reset_cache()
+    fake_settings = MagicMock(reranker_provider="made-up-provider", rag_reranker_model="unused")
 
     with (
-        patch("app.services.reranker.get_settings", return_value=fake_settings),
+        patch("app.services.reranker.get_runtime_settings", return_value=fake_settings),
         pytest.raises(ValueError, match="Unsupported reranker provider"),
     ):
         get_reranker()
 
-    get_reranker.cache_clear()
+    _reset_cache()
+
+
+def test_get_reranker_reuses_the_cached_instance_when_config_is_unchanged() -> None:
+    _reset_cache()
+    fake_settings = MagicMock(
+        reranker_provider="cross_encoder", rag_reranker_model="cross-encoder/ms-marco-MiniLM-L-6-v2"
+    )
+    fake_model = MagicMock()
+
+    with (
+        patch("app.services.reranker.get_runtime_settings", return_value=fake_settings),
+        patch("app.services.reranker.cross_encoder.CrossEncoder", return_value=fake_model),
+    ):
+        first = get_reranker()
+        second = get_reranker()
+
+    assert first is second
+    _reset_cache()

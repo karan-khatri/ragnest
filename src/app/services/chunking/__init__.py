@@ -1,20 +1,28 @@
 from __future__ import annotations
 
-from functools import lru_cache
-
-from app.core.config import get_settings
 from app.services.chunking.base import ChunkingStrategy
 from app.services.chunking.char import CharChunker
 from app.services.chunking.semantic import SemanticChunker
+from app.services.rag_settings import get_runtime_settings
 
 __all__ = ["ChunkingStrategy", "get_chunker"]
 
+# Manual cache keyed by the actual runtime config (not @lru_cache, which
+# would never invalidate) - see docs/DECISIONS.md.
+_cached_key: str | None = None
+_cached_instance: ChunkingStrategy | None = None
 
-@lru_cache
+
 def get_chunker() -> ChunkingStrategy:
-    settings = get_settings()
-    if settings.chunking_strategy == "char":
-        return CharChunker()
-    if settings.chunking_strategy == "semantic":
-        return SemanticChunker()
-    raise ValueError(f"Unsupported chunking strategy: {settings.chunking_strategy}")
+    global _cached_key, _cached_instance
+    settings = get_runtime_settings()
+    if settings.chunking_strategy != _cached_key:
+        if settings.chunking_strategy == "char":
+            _cached_instance = CharChunker()
+        elif settings.chunking_strategy == "semantic":
+            _cached_instance = SemanticChunker()
+        else:
+            raise ValueError(f"Unsupported chunking strategy: {settings.chunking_strategy}")
+        _cached_key = settings.chunking_strategy
+    assert _cached_instance is not None
+    return _cached_instance

@@ -2,7 +2,16 @@
 
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import { ChevronsUpDown, FileText, LogOut, MessageSquare, Plus, Shield, User } from "lucide-react"
+import {
+  ChevronsUpDown,
+  FileText,
+  LogOut,
+  MessageSquare,
+  Plus,
+  Settings,
+  Shield,
+  User,
+} from "lucide-react"
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import {
@@ -73,7 +82,10 @@ export function Sidebar() {
           {[
             ...navItems,
             ...(user?.role === "admin"
-              ? [{ label: "Admin", href: "/admin/users", icon: Shield }]
+              ? [
+                  { label: "Admin", href: "/admin/users", icon: Shield },
+                  { label: "RAG Settings", href: "/admin/rag-settings", icon: Settings },
+                ]
               : []),
           ].map((item) => {
             const Icon = item.icon
