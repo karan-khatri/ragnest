@@ -4,8 +4,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.permissions import grant_platform_role
 from app.services.rag_settings import load_runtime_settings
-from app.services.users import get_user_by_email, update_user
+from app.services.users import get_user_by_email
 
 pytestmark = pytest.mark.usefixtures("test_db")
 
@@ -21,7 +22,7 @@ def _register_and_login(client: TestClient, email: str, password: str = "superse
 async def _promote_to_admin(email: str) -> None:
     user = await get_user_by_email(email)
     assert user is not None
-    await update_user(user.id, role="admin")
+    await grant_platform_role(user.id, user.id, "platform_admin")
 
 
 async def test_normal_user_cannot_access_admin_endpoints() -> None:
@@ -53,6 +54,42 @@ async def test_admin_can_list_and_update_users() -> None:
     )
     assert patch_response.status_code == 200
     assert patch_response.json()["data"]["is_active"] is False
+
+
+async def test_admin_can_grant_and_revoke_platform_roles_and_it_is_audited() -> None:
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "role-admin@example.com")
+    _register_and_login(client, "future-admin@example.com")
+    await _promote_to_admin("role-admin@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    target_id = next(
+        u["id"]
+        for u in client.get("/api/v1/admin/users", headers=headers).json()["data"]
+        if u["email"] == "future-admin@example.com"
+    )
+
+    grant_response = client.patch(
+        f"/api/v1/admin/users/{target_id}/role",
+        json={"role": "platform_admin", "grant": True},
+        headers=headers,
+    )
+    assert grant_response.status_code == 200
+    assert "platform_admin" in grant_response.json()["data"]["roles"]
+
+    revoke_response = client.patch(
+        f"/api/v1/admin/users/{target_id}/role",
+        json={"role": "platform_admin", "grant": False},
+        headers=headers,
+    )
+    assert revoke_response.status_code == 200
+    assert "platform_admin" not in revoke_response.json()["data"]["roles"]
+
+    audit_response = client.get("/api/v1/admin/audit-log", headers=headers)
+    assert audit_response.status_code == 200
+    actions = [entry["action"] for entry in audit_response.json()["data"]]
+    assert actions.count("granted") >= 1
+    assert actions.count("revoked") >= 1
 
 
 async def test_admin_can_see_all_workspaces_platform_wide() -> None:

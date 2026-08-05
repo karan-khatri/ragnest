@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.db.models  # noqa: F401 - registers User/Document with Base.metadata
 from app.db.base import Base
+from app.services.permissions import seed_rbac_defaults
 
 
 @pytest.fixture
@@ -24,6 +25,11 @@ async def test_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
     monkeypatch.setattr("app.services.conversations.async_session_factory", session_factory)
     monkeypatch.setattr("app.services.workspaces.async_session_factory", session_factory)
     monkeypatch.setattr("app.services.rag_settings.async_session_factory", session_factory)
+    monkeypatch.setattr("app.services.permissions.async_session_factory", session_factory)
+
+    # create_workspace()/add_member() look up seeded role ids immediately -
+    # the real app does this once via _bootstrap_infra(), tests need it too.
+    await seed_rbac_defaults()
 
     yield
 

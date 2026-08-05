@@ -3,7 +3,17 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -19,7 +29,8 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
-    role: Mapped[str] = mapped_column(String(20), nullable=False, default="user")
+    # Platform-level roles live in user_platform_roles, not a column here -
+    # see Permission/Role/UserPlatformRole below and docs/DECISIONS.md.
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -52,7 +63,8 @@ class WorkspaceMembership(Base):
     user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    role: Mapped[str] = mapped_column(String(20), nullable=False, default="member")
+    # Workspace-level roles live in workspace_membership_roles, not a column
+    # here - see Permission/Role/WorkspaceMembershipRole below.
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
@@ -133,3 +145,93 @@ class RagRuntimeSettings(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
+
+
+class Permission(Base):
+    """A single grantable capability, e.g. "workspace.manage". See
+    services/permissions.py and docs/DECISIONS.md for the full RBAC design -
+    this replaced User.role/WorkspaceMembership.role being bare string
+    columns with no DB-level validation and no audit trail."""
+
+    __tablename__ = "permissions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    key: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    description: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+class Role(Base):
+    """A named bundle of permissions, scoped to either the whole platform
+    ("platform_admin") or a single workspace ("workspace_owner",
+    "workspace_member"). Seeded roles (is_system=True) aren't deletable via
+    the API - see services/permissions.py's seed_rbac_defaults()."""
+
+    __tablename__ = "roles"
+    __table_args__ = (CheckConstraint("scope IN ('platform', 'workspace')", name="ck_role_scope"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    name: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    scope: Mapped[str] = mapped_column(String(20), nullable=False)
+    is_system: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class RolePermission(Base):
+    __tablename__ = "role_permissions"
+
+    role_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True
+    )
+    permission_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("permissions.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class UserPlatformRole(Base):
+    """A platform-scoped role grant, e.g. this user is platform_admin."""
+
+    __tablename__ = "user_platform_roles"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    role_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class WorkspaceMembershipRole(Base):
+    """A workspace-scoped role grant, e.g. this membership is
+    workspace_owner. Keyed off the membership (not user_id + workspace_id
+    directly) so the grant disappears automatically if the membership is
+    ever removed."""
+
+    __tablename__ = "workspace_membership_roles"
+
+    membership_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspace_memberships.id", ondelete="CASCADE"), primary_key=True
+    )
+    role_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class RoleChangeAudit(Base):
+    """Append-only log of every role grant/revoke - who did it, to/from whom,
+    when. Nothing else in the app kept this before (only text log lines)."""
+
+    __tablename__ = "role_change_audit"
+    __table_args__ = (CheckConstraint("action IN ('granted', 'revoked')", name="ck_audit_action"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    actor_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    target_user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    workspace_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True
+    )
+    role_name: Mapped[str] = mapped_column(String(50), nullable=False)
+    action: Mapped[str] = mapped_column(String(10), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

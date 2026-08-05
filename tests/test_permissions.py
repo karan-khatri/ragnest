@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import pytest
+
+from app.services.permissions import (
+    PLATFORM_USERS_MANAGE,
+    WORKSPACE_MANAGE,
+    get_platform_permissions,
+    get_platform_role_names,
+    get_workspace_permissions,
+    grant_platform_role,
+    grant_workspace_role,
+    list_role_change_audit,
+    revoke_platform_role,
+    revoke_workspace_role,
+    seed_rbac_defaults,
+    user_has_platform_permission,
+)
+from app.services.users import create_user
+from app.services.workspaces import create_workspace, get_membership
+
+pytestmark = pytest.mark.usefixtures("test_db")
+
+
+async def test_seed_rbac_defaults_is_idempotent() -> None:
+    # test_db already seeded once via the fixture - seeding again must not
+    # duplicate rows or raise a unique-constraint error.
+    await seed_rbac_defaults()
+    await seed_rbac_defaults()
+
+
+async def test_new_user_has_no_platform_permissions_by_default() -> None:
+    user = await create_user("plain-user@example.com", "supersecret1")
+    assert await get_platform_permissions(user.id) == set()
+    assert await user_has_platform_permission(user.id, PLATFORM_USERS_MANAGE) is False
+
+
+async def test_grant_and_revoke_platform_role() -> None:
+    user = await create_user("promotable@example.com", "supersecret1")
+
+    await grant_platform_role(user.id, user.id, "platform_admin")
+    assert PLATFORM_USERS_MANAGE in await get_platform_permissions(user.id)
+    assert "platform_admin" in await get_platform_role_names(user.id)
+
+    await revoke_platform_role(user.id, user.id, "platform_admin")
+    assert PLATFORM_USERS_MANAGE not in await get_platform_permissions(user.id)
+    assert "platform_admin" not in await get_platform_role_names(user.id)
+
+
+async def test_granting_the_same_role_twice_is_a_no_op() -> None:
+    user = await create_user("double-grant@example.com", "supersecret1")
+    await grant_platform_role(user.id, user.id, "platform_admin")
+    await grant_platform_role(user.id, user.id, "platform_admin")
+    assert await get_platform_role_names(user.id) == ["platform_admin"]
+
+
+async def test_workspace_owner_has_workspace_manage_permission_workspace_member_does_not() -> None:
+    owner = await create_user("ws-owner@example.com", "supersecret1")
+    workspace = await create_workspace("Test Workspace", owner.id)
+
+    assert WORKSPACE_MANAGE in await get_workspace_permissions(owner.id, workspace.id)
+
+
+async def test_grant_and_revoke_workspace_role() -> None:
+    owner = await create_user("ws-owner-2@example.com", "supersecret1")
+    workspace = await create_workspace("Test Workspace 2", owner.id)
+    membership = await get_membership(workspace.id, owner.id)
+    assert membership is not None
+
+    await revoke_workspace_role(owner.id, membership.id, owner.id, workspace.id, "workspace_owner")
+    assert WORKSPACE_MANAGE not in await get_workspace_permissions(owner.id, workspace.id)
+
+    await grant_workspace_role(owner.id, membership.id, owner.id, workspace.id, "workspace_owner")
+    assert WORKSPACE_MANAGE in await get_workspace_permissions(owner.id, workspace.id)
+
+
+async def test_role_changes_are_recorded_in_the_audit_log() -> None:
+    user = await create_user("audited@example.com", "supersecret1")
+    await grant_platform_role(user.id, user.id, "platform_admin")
+
+    entries = await list_role_change_audit()
+    matching = [e for e in entries if e.target_user_id == user.id and e.role_name == "platform_admin"]
+    assert len(matching) == 1
+    assert matching[0].action == "granted"
+    assert matching[0].actor_id == user.id

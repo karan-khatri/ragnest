@@ -11,10 +11,16 @@ from app.core.security import create_access_token, create_refresh_token, decode_
 from app.db.models import User
 from app.schemas.auth import RefreshRequest, RegisterRequest, TokenResponse, UserPublic
 from app.schemas.response import APIResponse
+from app.services.permissions import get_platform_role_names
 from app.services.users import authenticate_user, create_user
 from app.services.workspaces import create_personal_workspace
 
 router = APIRouter(prefix="/auth")
+
+
+async def _to_user_public(user: User) -> UserPublic:
+    roles = await get_platform_role_names(user.id)
+    return UserPublic(id=user.id, email=user.email, roles=roles, created_at=user.created_at)
 
 
 @router.post("/register", response_model=APIResponse[UserPublic], summary="Register a new user")
@@ -23,7 +29,7 @@ async def register(payload: RegisterRequest) -> APIResponse[UserPublic]:
     # Every user needs somewhere to upload/chat immediately - see docs/DECISIONS.md
     # "Auto-backfill migration" entry for why this mirrors what existing users got.
     await create_personal_workspace(user.id)
-    return success_response(data=UserPublic.model_validate(user), message="User registered")
+    return success_response(data=await _to_user_public(user), message="User registered")
 
 
 @router.post("/login", response_model=TokenResponse, summary="Log in and receive tokens")
@@ -53,4 +59,4 @@ async def refresh(payload: RefreshRequest) -> TokenResponse:
 
 @router.get("/me", response_model=APIResponse[UserPublic], summary="Get the current user")
 async def me(user: User = Depends(get_current_user)) -> APIResponse[UserPublic]:
-    return success_response(data=UserPublic.model_validate(user), message="Current user")
+    return success_response(data=await _to_user_public(user), message="Current user")

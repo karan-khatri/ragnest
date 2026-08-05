@@ -2,17 +2,29 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from app.api.deps import get_current_admin_user
+from app.api.deps import require_platform_permission
+from app.core.exceptions import ServiceError
 from app.core.responses import success_response
 from app.db.models import User
 from app.schemas.admin import (
     AdminUserResponse,
     AdminWorkspaceResponse,
     RagSettingsResponse,
+    RoleChangeAuditResponse,
     UpdateRagSettingsRequest,
     UpdateUserRequest,
+    UpdateUserRoleRequest,
 )
 from app.schemas.response import APIResponse
+from app.services.permissions import (
+    PLATFORM_RAG_SETTINGS_MANAGE,
+    PLATFORM_USERS_MANAGE,
+    PLATFORM_WORKSPACES_VIEW_ALL,
+    get_platform_role_names,
+    grant_platform_role,
+    list_role_change_audit,
+    revoke_platform_role,
+)
 from app.services.rag_settings import get_settings_row, update_runtime_settings
 from app.services.users import list_all_users, update_user
 from app.services.workspaces import list_all_workspaces_with_member_counts
@@ -20,39 +32,69 @@ from app.services.workspaces import list_all_workspaces_with_member_counts
 router = APIRouter(prefix="/admin")
 
 
+async def _to_admin_user_response(user: User) -> AdminUserResponse:
+    roles = await get_platform_role_names(user.id)
+    return AdminUserResponse(
+        id=user.id, email=user.email, roles=roles, is_active=user.is_active, created_at=user.created_at,
+    )
+
+
 @router.get(
     "/users",
     response_model=APIResponse[list[AdminUserResponse]],
-    summary="List all users (platform admin only)",
+    summary="List all users (requires platform.users.manage)",
 )
 async def list_users(
-    _: User = Depends(get_current_admin_user),
+    _: User = Depends(require_platform_permission(PLATFORM_USERS_MANAGE)),
 ) -> APIResponse[list[AdminUserResponse]]:
     users = await list_all_users()
     return success_response(
-        data=[AdminUserResponse.model_validate(u) for u in users], message="Users retrieved"
+        data=[await _to_admin_user_response(u) for u in users], message="Users retrieved"
     )
 
 
 @router.patch(
     "/users/{user_id}",
     response_model=APIResponse[AdminUserResponse],
-    summary="Promote/demote or activate/deactivate a user (platform admin only)",
+    summary="Activate/deactivate a user (requires platform.users.manage)",
 )
 async def patch_user(
-    user_id: str, payload: UpdateUserRequest, _: User = Depends(get_current_admin_user)
+    user_id: str,
+    payload: UpdateUserRequest,
+    _: User = Depends(require_platform_permission(PLATFORM_USERS_MANAGE)),
 ) -> APIResponse[AdminUserResponse]:
-    user = await update_user(user_id, role=payload.role, is_active=payload.is_active)
-    return success_response(data=AdminUserResponse.model_validate(user), message="User updated")
+    user = await update_user(user_id, is_active=payload.is_active)
+    return success_response(data=await _to_admin_user_response(user), message="User updated")
+
+
+@router.patch(
+    "/users/{user_id}/role",
+    response_model=APIResponse[AdminUserResponse],
+    summary="Grant or revoke a platform role for a user (requires platform.users.manage)",
+)
+async def patch_user_role(
+    user_id: str,
+    payload: UpdateUserRoleRequest,
+    admin: User = Depends(require_platform_permission(PLATFORM_USERS_MANAGE)),
+) -> APIResponse[AdminUserResponse]:
+    if payload.grant:
+        await grant_platform_role(admin.id, user_id, payload.role)
+    else:
+        await revoke_platform_role(admin.id, user_id, payload.role)
+    users = await list_all_users()
+    user = next((u for u in users if u.id == user_id), None)
+    if user is None:
+        raise ServiceError("User not found", status_code=404)
+    return success_response(data=await _to_admin_user_response(user), message="User role updated")
 
 
 @router.get(
     "/workspaces",
     response_model=APIResponse[list[AdminWorkspaceResponse]],
-    summary="List all workspaces platform-wide (platform admin only)",
+    summary="List all workspaces platform-wide (requires platform.workspaces.view_all)",
 )
 async def list_workspaces(
-    _: User = Depends(get_current_admin_user),
+    _: User = Depends(require_platform_permission(PLATFORM_WORKSPACES_VIEW_ALL)),
 ) -> APIResponse[list[AdminWorkspaceResponse]]:
     workspaces = await list_all_workspaces_with_member_counts()
     return success_response(
@@ -70,10 +112,10 @@ async def list_workspaces(
 @router.get(
     "/rag-settings",
     response_model=APIResponse[RagSettingsResponse],
-    summary="Get the currently active LLM/chunking/embedding/reranker configuration (platform admin only)",
+    summary="Get the currently active LLM/chunking/embedding/reranker configuration (requires platform.rag_settings.manage)",
 )
 async def get_rag_settings(
-    _: User = Depends(get_current_admin_user),
+    _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
 ) -> APIResponse[RagSettingsResponse]:
     row = await get_settings_row()
     return success_response(
@@ -87,11 +129,12 @@ async def get_rag_settings(
     response_model=APIResponse[RagSettingsResponse],
     summary=(
         "Change the active LLM/chunking/embedding/reranker configuration at runtime, "
-        "no restart required (platform admin only)"
+        "no restart required (requires platform.rag_settings.manage)"
     ),
 )
 async def patch_rag_settings(
-    payload: UpdateRagSettingsRequest, admin: User = Depends(get_current_admin_user)
+    payload: UpdateRagSettingsRequest,
+    admin: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
 ) -> APIResponse[RagSettingsResponse]:
     row = await update_runtime_settings(admin.id, **payload.model_dump())
     warning = (
@@ -103,3 +146,18 @@ async def patch_rag_settings(
     response = RagSettingsResponse.model_validate(row, from_attributes=True)
     response.warning = warning
     return success_response(data=response, message="RAG settings updated")
+
+
+@router.get(
+    "/audit-log",
+    response_model=APIResponse[list[RoleChangeAuditResponse]],
+    summary="List recent role grants/revokes (requires platform.users.manage)",
+)
+async def get_audit_log(
+    _: User = Depends(require_platform_permission(PLATFORM_USERS_MANAGE)),
+) -> APIResponse[list[RoleChangeAuditResponse]]:
+    entries = await list_role_change_audit()
+    return success_response(
+        data=[RoleChangeAuditResponse.model_validate(e) for e in entries],
+        message="Audit log retrieved",
+    )

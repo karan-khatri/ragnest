@@ -135,11 +135,28 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove a member from a workspace (owner, or self) */
+        /** Remove a member from a workspace (requires workspace.members.manage, or self) */
         delete: operations["remove_workspace_member_api_v1_workspaces__workspace_id__members__target_user_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/members/{target_user_id}/role": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Grant or revoke a workspace role for a member (requires workspace.members.manage) */
+        patch: operations["update_workspace_member_role_api_v1_workspaces__workspace_id__members__target_user_id__role_patch"];
         trace?: never;
     };
     "/api/v1/pdfs/presign": {
@@ -309,8 +326,25 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Promote/demote or activate/deactivate a user (platform admin only) */
+        /** Activate/deactivate a user (requires platform.users.manage) */
         patch: operations["patch_user_api_v1_admin_users__user_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/role": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Grant or revoke a platform role for a user (requires platform.users.manage) */
+        patch: operations["patch_user_role_api_v1_admin_users__user_id__role_patch"];
         trace?: never;
     };
     "/api/v1/admin/workspaces": {
@@ -320,8 +354,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List all workspaces platform-wide (platform admin only) */
+        /** List all workspaces platform-wide (requires platform.workspaces.view_all) */
         get: operations["list_workspaces_api_v1_admin_workspaces_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/audit-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent role grants/revokes (requires platform.users.manage) */
+        get: operations["get_audit_log_api_v1_admin_audit_log_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -531,6 +582,23 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** APIResponse[list[RoleChangeAuditResponse]] */
+        APIResponse_list_RoleChangeAuditResponse__: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Data */
+            data?: components["schemas"]["RoleChangeAuditResponse"][] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /** APIResponse[list[ConversationResponse]] */
         APIResponse_list_ConversationResponse__: {
             /** Success */
@@ -630,10 +698,37 @@ export interface components {
             id: string;
             /** Email */
             email: string;
-            /** Role */
-            role: string;
+            /** Roles */
+            roles: string[];
             /** Is Active */
             is_active: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** UpdateUserRoleRequest */
+        UpdateUserRoleRequest: {
+            /** Role */
+            role: string;
+            /** Grant */
+            grant: boolean;
+        };
+        /** RoleChangeAuditResponse */
+        RoleChangeAuditResponse: {
+            /** Id */
+            id: string;
+            /** Actor Id */
+            actor_id: string | null;
+            /** Target User Id */
+            target_user_id: string;
+            /** Workspace Id */
+            workspace_id: string | null;
+            /** Role Name */
+            role_name: string;
+            /** Action */
+            action: string;
             /**
              * Created At
              * Format: date-time
@@ -847,13 +942,20 @@ export interface components {
             user_id: string;
             /** Email */
             email: string;
-            /** Role */
-            role: string;
+            /** Roles */
+            roles: string[];
             /**
              * Created At
              * Format: date-time
              */
             created_at: string;
+        };
+        /** UpdateMembershipRoleRequest */
+        UpdateMembershipRoleRequest: {
+            /** Role */
+            role: string;
+            /** Grant */
+            grant: boolean;
         };
         /** MessageResponse */
         MessageResponse: {
@@ -936,8 +1038,6 @@ export interface components {
         };
         /** UpdateUserRequest */
         UpdateUserRequest: {
-            /** Role */
-            role?: string | null;
             /** Is Active */
             is_active?: boolean | null;
         };
@@ -947,8 +1047,8 @@ export interface components {
             id: string;
             /** Email */
             email: string;
-            /** Role */
-            role: string;
+            /** Roles */
+            roles: string[];
             /**
              * Created At
              * Format: date-time
@@ -1686,6 +1786,97 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["APIResponse_RagSettingsResponse_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_user_role_api_v1_admin_users__user_id__role_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_AdminUserResponse_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_audit_log_api_v1_admin_audit_log_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_list_RoleChangeAuditResponse__"];
+                };
+            };
+        };
+    };
+    update_workspace_member_role_api_v1_workspaces__workspace_id__members__target_user_id__role_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                target_user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMembershipRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_NoneType_"];
                 };
             };
             /** @description Validation Error */

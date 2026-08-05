@@ -5,7 +5,7 @@ import { create } from "zustand"
 export interface AuthUser {
   id: string
   email: string
-  role: string
+  roles: string[]
   created_at: string
 }
 

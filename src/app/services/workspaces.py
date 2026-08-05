@@ -6,20 +6,33 @@ import uuid
 from sqlalchemy import func, select
 
 from app.core.exceptions import ServiceError
-from app.db.models import User, Workspace, WorkspaceMembership
+from app.db.models import Role, User, Workspace, WorkspaceMembership, WorkspaceMembershipRole
 from app.db.session import async_session_factory
 
 logger = logging.getLogger(__name__)
 
 
+async def _seeded_role_id(session, name: str) -> str:
+    result = await session.execute(select(Role.id).where(Role.name == name))
+    role_id = result.scalar_one_or_none()
+    if role_id is None:
+        # Should never happen outside a broken deploy - seed_rbac_defaults()
+        # runs before the app serves any requests. Not a user-facing error.
+        raise ServiceError(f"Role not seeded: {name!r}", status_code=500)
+    return role_id
+
+
 async def create_workspace(name: str, owner_user_id: str) -> Workspace:
     workspace = Workspace(id=str(uuid.uuid4()), name=name, created_by=owner_user_id)
     membership = WorkspaceMembership(
-        id=str(uuid.uuid4()), workspace_id=workspace.id, user_id=owner_user_id, role="owner"
+        id=str(uuid.uuid4()), workspace_id=workspace.id, user_id=owner_user_id
     )
     async with async_session_factory() as session:
+        owner_role_id = await _seeded_role_id(session, "workspace_owner")
         session.add(workspace)
         session.add(membership)
+        await session.flush()
+        session.add(WorkspaceMembershipRole(membership_id=membership.id, role_id=owner_role_id))
         await session.commit()
         await session.refresh(workspace)
     logger.info(
@@ -74,7 +87,7 @@ async def is_member(workspace_id: str, user_id: str) -> bool:
     return await get_membership(workspace_id, user_id) is not None
 
 
-async def list_members(workspace_id: str) -> list[tuple[User, WorkspaceMembership]]:
+async def list_members(workspace_id: str) -> list[tuple[User, WorkspaceMembership, list[str]]]:
     async with async_session_factory() as session:
         result = await session.execute(
             select(User, WorkspaceMembership)
@@ -82,11 +95,23 @@ async def list_members(workspace_id: str) -> list[tuple[User, WorkspaceMembershi
             .where(WorkspaceMembership.workspace_id == workspace_id)
             .order_by(WorkspaceMembership.created_at.asc())
         )
-        return [(user, membership) for user, membership in result.all()]
+        rows = result.all()
+
+        members: list[tuple[User, WorkspaceMembership, list[str]]] = []
+        for user, membership in rows:
+            role_result = await session.execute(
+                select(Role.name)
+                .join(WorkspaceMembershipRole, WorkspaceMembershipRole.role_id == Role.id)
+                .where(WorkspaceMembershipRole.membership_id == membership.id)
+            )
+            members.append((user, membership, [row[0] for row in role_result.all()]))
+        return members
 
 
-async def add_member(workspace_id: str, email: str, role: str = "member") -> WorkspaceMembership:
+async def add_member(workspace_id: str, email: str) -> WorkspaceMembership:
     async with async_session_factory() as session:
+        member_role_id = await _seeded_role_id(session, "workspace_member")
+
         user_result = await session.execute(select(User).where(User.email == email))
         user = user_result.scalar_one_or_none()
         if user is None:
@@ -107,15 +132,13 @@ async def add_member(workspace_id: str, email: str, role: str = "member") -> Wor
             )
             raise ServiceError("User is already a member of this workspace", status_code=409)
 
-        membership = WorkspaceMembership(
-            id=str(uuid.uuid4()), workspace_id=workspace_id, user_id=user.id, role=role
-        )
+        membership = WorkspaceMembership(id=str(uuid.uuid4()), workspace_id=workspace_id, user_id=user.id)
         session.add(membership)
+        await session.flush()
+        session.add(WorkspaceMembershipRole(membership_id=membership.id, role_id=member_role_id))
         await session.commit()
         await session.refresh(membership)
-    logger.info(
-        "Member added: workspace_id=%s user_id=%s email=%s role=%s", workspace_id, user.id, email, role
-    )
+    logger.info("Member added: workspace_id=%s user_id=%s email=%s", workspace_id, user.id, email)
     return membership
 
 
@@ -133,6 +156,7 @@ async def remove_member(workspace_id: str, user_id: str) -> None:
                 "Remove member no-op: user_id=%s not a member of workspace_id=%s", user_id, workspace_id
             )
             return
+        # WorkspaceMembershipRole rows cascade-delete via their FK.
         await session.delete(membership)
         await session.commit()
     logger.info("Member removed: workspace_id=%s user_id=%s", workspace_id, user_id)

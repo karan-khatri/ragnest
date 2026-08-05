@@ -48,7 +48,7 @@ def test_owner_can_add_and_remove_members_but_a_member_cannot() -> None:
         headers=owner_headers,
     )
     assert add_response.status_code == 200
-    assert add_response.json()["data"]["role"] == "member"
+    assert add_response.json()["data"]["roles"] == ["workspace_member"]
 
     members_response = client.get(
         f"/api/v1/workspaces/{team_workspace_id}/members", headers=owner_headers
@@ -79,6 +79,46 @@ def test_owner_can_add_and_remove_members_but_a_member_cannot() -> None:
     ).json()["data"]
     assert {m["email"] for m in remaining} == {"workspace-owner@example.com"}
     assert owner_user_id != teammate_user_id
+
+
+def test_owner_can_promote_a_member_to_co_owner() -> None:
+    client = TestClient(app)
+    owner_token = _register_and_login(client, "promote-owner@example.com")
+    _register_and_login(client, "promote-teammate@example.com")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    workspace_id = client.post(
+        "/api/v1/workspaces", json={"name": "Promotion Test"}, headers=owner_headers
+    ).json()["data"]["id"]
+    client.post(
+        f"/api/v1/workspaces/{workspace_id}/members",
+        json={"email": "promote-teammate@example.com"},
+        headers=owner_headers,
+    )
+    teammate_token = _register_and_login(client, "promote-teammate@example.com")
+    teammate_headers = {"Authorization": f"Bearer {teammate_token}"}
+    teammate_id = client.get("/api/v1/auth/me", headers=teammate_headers).json()["data"]["id"]
+
+    # Not yet an owner - can't add members.
+    forbidden = client.post(
+        f"/api/v1/workspaces/{workspace_id}/members",
+        json={"email": "promote-owner@example.com"},
+        headers=teammate_headers,
+    )
+    assert forbidden.status_code == 403
+
+    promote_response = client.patch(
+        f"/api/v1/workspaces/{workspace_id}/members/{teammate_id}/role",
+        json={"role": "workspace_owner", "grant": True},
+        headers=owner_headers,
+    )
+    assert promote_response.status_code == 200
+
+    members = client.get(
+        f"/api/v1/workspaces/{workspace_id}/members", headers=owner_headers
+    ).json()["data"]
+    teammate_roles = next(m["roles"] for m in members if m["user_id"] == teammate_id)
+    assert "workspace_owner" in teammate_roles
 
 
 def test_non_member_gets_404_not_403_for_a_workspaces_members() -> None:

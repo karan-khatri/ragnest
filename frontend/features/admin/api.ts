@@ -9,6 +9,7 @@ export type AdminUser = components["schemas"]["AdminUserResponse"]
 export type AdminWorkspace = components["schemas"]["AdminWorkspaceResponse"]
 export type RagSettings = components["schemas"]["RagSettingsResponse"]
 export type UpdateRagSettings = components["schemas"]["UpdateRagSettingsRequest"]
+export type RoleChangeAuditEntry = components["schemas"]["RoleChangeAuditResponse"]
 
 export function useAdminUsers() {
   return useQuery({
@@ -28,16 +29,14 @@ export function useUpdateUser() {
   return useMutation({
     mutationFn: async ({
       userId,
-      role,
       isActive,
     }: {
       userId: string
-      role?: string
       isActive?: boolean
     }): Promise<AdminUser> => {
       const response = await api.PATCH("/api/v1/admin/users/{user_id}", {
         params: { path: { user_id: userId } },
-        body: { role, is_active: isActive },
+        body: { is_active: isActive },
       })
       if (response.error || !response.data?.data) {
         throw new Error(extractErrorMessage(response.error, "Could not update user"))
@@ -46,6 +45,47 @@ export function useUpdateUser() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["admin", "users"] })
+    },
+  })
+}
+
+export function useUpdateUserRole() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({
+      userId,
+      role,
+      grant,
+    }: {
+      userId: string
+      role: string
+      grant: boolean
+    }): Promise<AdminUser> => {
+      const response = await api.PATCH("/api/v1/admin/users/{user_id}/role", {
+        params: { path: { user_id: userId } },
+        body: { role, grant },
+      })
+      if (response.error || !response.data?.data) {
+        throw new Error(extractErrorMessage(response.error, "Could not update user role"))
+      }
+      return response.data.data
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "users"] })
+      void queryClient.invalidateQueries({ queryKey: ["admin", "audit-log"] })
+    },
+  })
+}
+
+export function useAuditLog() {
+  return useQuery({
+    queryKey: ["admin", "audit-log"],
+    queryFn: async (): Promise<RoleChangeAuditEntry[]> => {
+      const response = await api.GET("/api/v1/admin/audit-log")
+      if (response.error || !response.data?.data) {
+        throw new Error(extractErrorMessage(response.error, "Could not load audit log"))
+      }
+      return response.data.data
     },
   })
 }

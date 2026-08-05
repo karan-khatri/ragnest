@@ -10,14 +10,30 @@ class AdminUserResponse(BaseModel):
 
     id: str
     email: str
-    role: str
+    roles: list[str]
     is_active: bool
     created_at: datetime
 
 
 class UpdateUserRequest(BaseModel):
-    role: str | None = None
     is_active: bool | None = None
+
+
+class UpdateUserRoleRequest(BaseModel):
+    role: str  # currently only "platform_admin" is a platform-scoped role
+    grant: bool  # True to grant the role, False to revoke it
+
+
+class RoleChangeAuditResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    actor_id: str | None
+    target_user_id: str
+    workspace_id: str | None
+    role_name: str
+    action: str
+    created_at: datetime
 
 
 class AdminWorkspaceResponse(BaseModel):

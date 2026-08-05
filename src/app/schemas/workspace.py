@@ -22,9 +22,14 @@ class WorkspaceResponse(BaseModel):
 class MembershipResponse(BaseModel):
     user_id: str
     email: str
-    role: str
+    roles: list[str]
     created_at: datetime
 
 
 class AddMemberRequest(BaseModel):
     email: EmailStr
+
+
+class UpdateMembershipRoleRequest(BaseModel):
+    role: str  # "workspace_owner" | "workspace_member"
+    grant: bool  # True to grant the role, False to revoke it

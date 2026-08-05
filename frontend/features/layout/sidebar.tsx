@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation"
 import {
   ChevronsUpDown,
   FileText,
+  ListOrdered,
   LogOut,
   MessageSquare,
   Plus,
@@ -81,10 +82,11 @@ export function Sidebar() {
         <ul className="flex flex-col gap-0.5">
           {[
             ...navItems,
-            ...(user?.role === "admin"
+            ...(user?.roles.includes("platform_admin")
               ? [
                   { label: "Admin", href: "/admin/users", icon: Shield },
                   { label: "RAG Settings", href: "/admin/rag-settings", icon: Settings },
+                  { label: "Audit Log", href: "/admin/audit-log", icon: ListOrdered },
                 ]
               : []),
           ].map((item) => {

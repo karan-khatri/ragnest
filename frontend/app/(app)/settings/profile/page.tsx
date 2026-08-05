@@ -15,8 +15,10 @@ export default function ProfilePage() {
             <dt className="text-muted-foreground">Email</dt>
             <dd className="text-foreground">{user.email}</dd>
 
-            <dt className="text-muted-foreground">Role</dt>
-            <dd className="text-foreground capitalize">{user.role}</dd>
+            <dt className="text-muted-foreground">Roles</dt>
+            <dd className="text-foreground capitalize">
+              {user.roles.length > 0 ? user.roles.join(", ") : "user"}
+            </dd>
 
             <dt className="text-muted-foreground">Member since</dt>
             <dd className="text-foreground">
