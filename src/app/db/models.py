@@ -111,6 +111,11 @@ class Conversation(Base):
         String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
     )
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # The model this conversation currently uses for new replies - nullable
+    # means "use the platform default from RagRuntimeSettings". Changeable
+    # mid-conversation via PATCH /conversations/{id}; see services/rag.py.
+    llm_provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    llm_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
@@ -129,6 +134,11 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     citations: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Only populated for role="assistant" - the model that actually generated
+    # this specific reply, independent of what the conversation is currently
+    # set to (the user may switch models mid-conversation).
+    llm_provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    llm_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 

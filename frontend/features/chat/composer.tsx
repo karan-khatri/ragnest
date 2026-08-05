@@ -2,9 +2,16 @@
 
 import type React from "react"
 import { useRef, useState } from "react"
-import { ArrowUp, FileText, Loader2, Paperclip } from "lucide-react"
+import { ArrowUp, Check, ChevronDown, FileText, Loader2, Paperclip } from "lucide-react"
 import { toast } from "sonner"
 
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { useConversation, useLlmModels, useUpdateConversationModel } from "@/features/chat/api"
 import {
   useConversationDocuments,
   useInvalidateConversationDocuments,
@@ -51,6 +58,9 @@ export function Composer({ onSend, disabled, conversationId }: ComposerProps) {
   return (
     <div className="border-t border-border bg-background px-4 py-4">
       {conversationId ? <ConversationDocumentChips conversationId={conversationId} /> : null}
+      <div className="mx-auto mb-2 flex w-full max-w-3xl justify-end px-1">
+        {conversationId ? <ModelPicker conversationId={conversationId} disabled={disabled} /> : null}
+      </div>
       <form
         className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-xl border border-border bg-card p-2.5 focus-within:border-ring/60"
         onSubmit={(e) => {
@@ -184,5 +194,64 @@ function ConversationDocumentChips({ conversationId }: { conversationId: string 
         </li>
       ))}
     </ul>
+  )
+}
+
+// A conversation's model can be changed at any point mid-chat - each new
+// reply picks up whatever's selected here, past replies keep the model they
+// were actually generated with (see MessageResponse.llm_provider/llm_model).
+function ModelPicker({ conversationId, disabled }: { conversationId: string; disabled: boolean }) {
+  const { data: conversation } = useConversation(conversationId)
+  const { data: models } = useLlmModels()
+  const updateModel = useUpdateConversationModel()
+
+  if (!models || models.length === 0) return null
+
+  const current =
+    models.find(
+      (option) =>
+        option.provider === conversation?.llm_provider && option.model === conversation?.llm_model,
+    ) ?? models[0]
+
+  function handleSelect(option: { provider: string; model: string }) {
+    if (option.provider === current.provider && option.model === current.model) return
+    updateModel.mutate(
+      { conversationId, llmProvider: option.provider, llmModel: option.model },
+      {
+        onError: (error) => {
+          toast.error(error instanceof Error ? error.message : "Could not change the model")
+        },
+      },
+    )
+  }
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          disabled={disabled || updateModel.isPending}
+          className="flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {current.label}
+          <ChevronDown className="size-3" aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {models.map((option) => (
+          <DropdownMenuItem
+            key={`${option.provider}/${option.model}`}
+            onClick={() => handleSelect(option)}
+          >
+            {option.provider === current.provider && option.model === current.model ? (
+              <Check className="size-4" />
+            ) : (
+              <span className="size-4" />
+            )}
+            <span className="min-w-0 flex-1 truncate">{option.label}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }

@@ -15,17 +15,22 @@ _cached_key: tuple[str, str] | None = None
 _cached_instance: LLMProvider | None = None
 
 
-def get_llm_provider() -> LLMProvider:
+def get_llm_provider(provider: str | None = None, model: str | None = None) -> LLMProvider:
+    """provider/model let a caller override the platform default (e.g. a
+    conversation's per-message model choice, see services/rag.py) - omit
+    either to fall back to the current runtime settings."""
     global _cached_key, _cached_instance
     settings = get_runtime_settings()
-    key = (settings.llm_provider, settings.llm_model)
+    resolved_provider = provider or settings.llm_provider
+    resolved_model = model or settings.llm_model
+    key = (resolved_provider, resolved_model)
     if key != _cached_key:
-        if settings.llm_provider == "ollama":
-            _cached_instance = OllamaProvider(settings.llm_model)
-        elif settings.llm_provider == "grok":
-            _cached_instance = GrokProvider(settings.llm_model)
+        if resolved_provider == "ollama":
+            _cached_instance = OllamaProvider(resolved_model)
+        elif resolved_provider == "grok":
+            _cached_instance = GrokProvider(resolved_model)
         else:
-            raise ValueError(f"Unsupported LLM provider: {settings.llm_provider}")
+            raise ValueError(f"Unsupported LLM provider: {resolved_provider}")
         _cached_key = key
     assert _cached_instance is not None
     return _cached_instance

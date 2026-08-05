@@ -7,6 +7,7 @@ export type Conversation = components["schemas"]["ConversationResponse"]
 export type ConversationDetail = components["schemas"]["ConversationDetail"]
 export type Message = components["schemas"]["MessageResponse"]
 export type Citation = components["schemas"]["Citation"]
+export type LLMModelOption = components["schemas"]["LLMModelOption"]
 
 export function useConversations() {
   return useQuery({
@@ -70,6 +71,47 @@ export function useRenameConversation() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["conversations"] })
+    },
+  })
+}
+
+export function useLlmModels() {
+  return useQuery({
+    queryKey: ["llm-models"],
+    queryFn: async (): Promise<LLMModelOption[]> => {
+      const response = await api.GET("/api/v1/llm-models")
+      if (response.error || !response.data?.data) {
+        throw new Error(extractErrorMessage(response.error, "Could not load models"))
+      }
+      return response.data.data
+    },
+    staleTime: Infinity,
+  })
+}
+
+export function useUpdateConversationModel() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({
+      conversationId,
+      llmProvider,
+      llmModel,
+    }: {
+      conversationId: string
+      llmProvider: string | null
+      llmModel: string | null
+    }) => {
+      const response = await api.PATCH("/api/v1/conversations/{conversation_id}", {
+        params: { path: { conversation_id: conversationId } },
+        body: { llm_provider: llmProvider, llm_model: llmModel },
+      })
+      if (response.error || !response.data?.data) {
+        throw new Error(extractErrorMessage(response.error, "Could not change the model"))
+      }
+      return response.data.data
+    },
+    onSuccess: (_data, { conversationId }) => {
+      void queryClient.invalidateQueries({ queryKey: ["conversations", conversationId] })
     },
   })
 }

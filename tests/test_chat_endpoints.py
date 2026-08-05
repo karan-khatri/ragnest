@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services.rag import Citation
+from app.services.rag import ChatResult, Citation
 
 pytestmark = pytest.mark.usefixtures("test_db")
 
@@ -126,7 +126,12 @@ def test_send_message_streams_response_and_persists_assistant_message() -> None:
     ).json()["data"]["id"]
 
     async def fake_stream_chat_response(
-        workspace_id: str, conversation_id: str, query: str, history: list[object]
+        workspace_id: str,
+        conversation_id: str,
+        query: str,
+        history: list[object],
+        llm_provider: str | None = None,
+        llm_model: str | None = None,
     ) -> AsyncIterator[str]:
         yield "Hello "
         yield "world"
@@ -169,10 +174,19 @@ def test_send_message_streams_citations_event_and_persists_them() -> None:
     ).json()["data"]["id"]
 
     async def fake_stream_chat_response(
-        workspace_id: str, conversation_id: str, query: str, history: list[object]
-    ) -> AsyncIterator[str | list[Citation]]:
+        workspace_id: str,
+        conversation_id: str,
+        query: str,
+        history: list[object],
+        llm_provider: str | None = None,
+        llm_model: str | None = None,
+    ) -> AsyncIterator[str | ChatResult]:
         yield "The answer"
-        yield [Citation(document="policy.pdf", page=4, section="Authentication", score=0.94)]
+        yield ChatResult(
+            citations=[Citation(document="policy.pdf", page=4, section="Authentication", score=0.94)],
+            llm_provider="ollama",
+            llm_model="llama3.2",
+        )
 
     with (
         patch("app.api.v1.endpoints.chat.stream_chat_response", fake_stream_chat_response),
@@ -198,6 +212,49 @@ def test_send_message_streams_citations_event_and_persists_them() -> None:
     assert assistant_message["citations"] == [
         {"document": "policy.pdf", "page": 4, "section": "Authentication", "score": 0.94}
     ]
+    assert assistant_message["llm_provider"] == "ollama"
+    assert assistant_message["llm_model"] == "llama3.2"
+
+
+def test_owner_can_change_a_conversations_model() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "model-switcher@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=headers
+    ).json()["data"]["id"]
+
+    response = client.patch(
+        f"/api/v1/conversations/{conversation_id}",
+        json={"llm_provider": "grok", "llm_model": "grok-4"},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["data"]["llm_provider"] == "grok"
+    assert response.json()["data"]["llm_model"] == "grok-4"
+
+    # Explicitly clearing back to the platform default (null, not omitted).
+    clear_response = client.patch(
+        f"/api/v1/conversations/{conversation_id}",
+        json={"llm_provider": None, "llm_model": None},
+        headers=headers,
+    )
+    assert clear_response.status_code == 200
+    assert clear_response.json()["data"]["llm_provider"] is None
+    assert clear_response.json()["data"]["llm_model"] is None
+
+
+def test_get_llm_models_returns_the_curated_list() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "model-lister@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.get("/api/v1/llm-models", headers=headers)
+    assert response.status_code == 200
+    models = response.json()["data"]
+    assert {"provider": "ollama", "model": "llama3.2", "label": "Llama 3.2 (local, via Ollama)"} in models
 
 
 def test_first_exchange_sets_title_but_second_exchange_does_not_overwrite_it() -> None:
@@ -211,7 +268,12 @@ def test_first_exchange_sets_title_but_second_exchange_does_not_overwrite_it() -
     ).json()["data"]["id"]
 
     async def fake_stream_chat_response(
-        workspace_id: str, conversation_id: str, query: str, history: list[object]
+        workspace_id: str,
+        conversation_id: str,
+        query: str,
+        history: list[object],
+        llm_provider: str | None = None,
+        llm_model: str | None = None,
     ) -> AsyncIterator[str]:
         yield "some answer"
 

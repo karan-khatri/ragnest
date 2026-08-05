@@ -60,6 +60,10 @@ async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -
         patch("app.services.rag_retrieval.get_vector_store", return_value=fake_vector_store),
         patch("app.services.rag.get_reranker", return_value=fake_reranker),
         patch("app.services.rag.get_llm_provider", return_value=fake_llm),
+        patch(
+            "app.services.rag.get_runtime_settings",
+            return_value=MagicMock(llm_provider="ollama", llm_model="llama3.2"),
+        ),
     ):
         results = [
             chunk
@@ -69,10 +73,12 @@ async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -
         ]
 
     text_chunks = [item for item in results if isinstance(item, str)]
-    citations = results[-1]
+    result = results[-1]
     assert text_chunks == ["Karan ", "has Python experience."]
-    assert not isinstance(citations, str)
-    assert [c.document for c in citations] == ["resume.pdf"]
+    assert not isinstance(result, str)
+    assert [c.document for c in result.citations] == ["resume.pdf"]
+    assert result.llm_provider == "ollama"
+    assert result.llm_model == "llama3.2"
 
     pool_size = get_settings().rag_candidate_pool_size
     fake_embeddings.embed.assert_awaited_once_with("What experience does Karan have?")
@@ -118,6 +124,10 @@ async def test_stream_chat_response_uses_rewritten_query_for_retrieval_but_origi
         patch("app.services.rag_retrieval.get_vector_store", return_value=fake_vector_store),
         patch("app.services.rag.get_reranker", return_value=fake_reranker),
         patch("app.services.rag.get_llm_provider", return_value=fake_llm),
+        patch(
+            "app.services.rag.get_runtime_settings",
+            return_value=MagicMock(llm_provider="ollama", llm_model="llama3.2"),
+        ),
     ):
         async for _ in stream_chat_response("workspace-1", "conversation-1", "original question", []):
             pass
@@ -159,6 +169,10 @@ async def test_stream_chat_response_skips_retrieval_entirely_for_translation_int
         patch("app.services.rag_retrieval.get_vector_store", return_value=fake_vector_store),
         patch("app.services.rag.get_reranker", return_value=fake_reranker),
         patch("app.services.rag.get_llm_provider", return_value=fake_llm),
+        patch(
+            "app.services.rag.get_runtime_settings",
+            return_value=MagicMock(llm_provider="ollama", llm_model="llama3.2"),
+        ),
     ):
         results = [
             chunk
@@ -168,7 +182,7 @@ async def test_stream_chat_response_skips_retrieval_entirely_for_translation_int
         ]
 
     assert [item for item in results if isinstance(item, str)] == ["merci"]
-    assert results[-1] == []
+    assert results[-1].citations == []
     fake_embeddings.embed.assert_not_awaited()
     fake_vector_store.search.assert_not_awaited()
     fake_vector_store.bm25_search.assert_not_awaited()

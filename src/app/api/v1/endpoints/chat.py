@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import get_current_user
+from app.core.config import AVAILABLE_LLM_MODELS
 from app.core.exceptions import ServiceError
 from app.core.responses import success_response
 from app.db.models import User
@@ -16,6 +17,7 @@ from app.schemas.chat import (
     ConversationDetail,
     ConversationResponse,
     CreateConversationRequest,
+    LLMModelOption,
     MessageResponse,
     SendMessageRequest,
     UpdateConversationRequest,
@@ -28,9 +30,10 @@ from app.services.conversations import (
     get_conversation_for_user,
     get_messages,
     list_conversations_for_user,
+    update_conversation_model,
     update_title,
 )
-from app.services.rag import generate_conversation_title, stream_chat_response
+from app.services.rag import ChatResult, generate_conversation_title, stream_chat_response
 from app.services.workspaces import is_member
 
 logger = logging.getLogger(__name__)
@@ -97,7 +100,7 @@ async def get_conversation(
 @router.patch(
     "/conversations/{conversation_id}",
     response_model=APIResponse[ConversationResponse],
-    summary="Rename a conversation (owner only)",
+    summary="Rename a conversation, or change its model (owner only)",
 )
 async def patch_conversation(
     conversation_id: str, payload: UpdateConversationRequest, user: User = Depends(get_current_user)
@@ -106,13 +109,36 @@ async def patch_conversation(
     if conversation is None:
         raise ServiceError("Conversation not found", status_code=404)
 
+    changed = False
     if payload.title is not None:
         await update_title(conversation_id, payload.title)
+        changed = True
+
+    fields_set = payload.model_fields_set
+    if "llm_provider" in fields_set or "llm_model" in fields_set:
+        await update_conversation_model(conversation_id, payload.llm_provider, payload.llm_model)
+        changed = True
+
+    if changed:
         conversation = await get_conversation_for_user(conversation_id, user.id)
         assert conversation is not None
 
     return success_response(
         data=ConversationResponse.model_validate(conversation), message="Conversation updated"
+    )
+
+
+@router.get(
+    "/llm-models",
+    response_model=APIResponse[list[LLMModelOption]],
+    summary="List the models available for conversations to use",
+)
+async def list_llm_models(
+    user: User = Depends(get_current_user),
+) -> APIResponse[list[LLMModelOption]]:
+    return success_response(
+        data=[LLMModelOption(**option) for option in AVAILABLE_LLM_MODELS],
+        message="Models retrieved",
     )
 
 
@@ -152,14 +178,22 @@ async def send_message(
     async def event_stream() -> AsyncIterator[str]:
         collected = ""
         citations: list[dict] = []
+        used_provider: str | None = None
+        used_model: str | None = None
         try:
             async for chunk in stream_chat_response(
-                conversation.workspace_id, conversation.id, payload.content, history
+                conversation.workspace_id,
+                conversation.id,
+                payload.content,
+                history,
+                conversation.llm_provider,
+                conversation.llm_model,
             ):
-                if isinstance(chunk, list):
-                    # Always the final item yielded by stream_chat_response() -
-                    # a list of Citation dataclasses, not a text piece.
-                    citations = [asdict(citation) for citation in chunk]
+                if isinstance(chunk, ChatResult):
+                    # Always the final item yielded by stream_chat_response().
+                    citations = [asdict(citation) for citation in chunk.citations]
+                    used_provider = chunk.llm_provider
+                    used_model = chunk.llm_model
                     yield f"event: citations\ndata: {json.dumps(citations)}\n\n"
                     continue
                 collected += chunk
@@ -168,7 +202,14 @@ async def send_message(
             logger.exception("Failed to generate response for conversation %s", conversation_id)
         finally:
             if collected:
-                await add_message(conversation_id, "assistant", collected, citations=citations or None)
+                await add_message(
+                    conversation_id,
+                    "assistant",
+                    collected,
+                    citations=citations or None,
+                    llm_provider=used_provider,
+                    llm_model=used_model,
+                )
                 if is_first_exchange:
                     # Best-effort: a title-generation failure must never break
                     # the actual chat response.

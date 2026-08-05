@@ -9,6 +9,7 @@ from app.db.models import Message
 from app.services.embeddings import get_embeddings
 from app.services.llm import LLMProvider, get_llm_provider
 from app.services.rag_retrieval import Intent, RetrievalContext, get_strategy
+from app.services.rag_settings import get_runtime_settings
 from app.services.reranker import get_reranker
 
 logger = get_rag_pipeline_logger()
@@ -79,6 +80,17 @@ class Citation:
     page: int | None
     section: str | None
     score: float
+
+
+@dataclass(frozen=True)
+class ChatResult:
+    """The final item yielded by stream_chat_response() - citations plus
+    which (provider, model) actually generated the answer, so the caller can
+    stamp it onto the assistant's Message row. See docs/DECISIONS.md."""
+
+    citations: list[Citation]
+    llm_provider: str
+    llm_model: str
 
 
 async def _collect(provider: LLMProvider, messages: list[dict[str, str]]) -> str:
@@ -228,8 +240,20 @@ def _build_citations(chunks: list[dict[str, object]]) -> list[Citation]:
 
 
 async def stream_chat_response(
-    workspace_id: str, conversation_id: str, query: str, history: list[Message]
-) -> AsyncIterator[str | list[Citation]]:
+    workspace_id: str,
+    conversation_id: str,
+    query: str,
+    history: list[Message],
+    llm_provider: str | None = None,
+    llm_model: str | None = None,
+) -> AsyncIterator[str | ChatResult]:
+    """llm_provider/llm_model override the conversation's answering model
+    (see Conversation.llm_provider/llm_model) - omit both to use the
+    platform default. Only the final answer-generation call below honors
+    this override; the internal pipeline steps (query rewriting, context
+    compression) deliberately always use the platform default, since they're
+    plumbing the user never sees as "the model," not the chat experience
+    itself."""
     settings = get_settings()
 
     logger.info(
@@ -296,16 +320,25 @@ async def stream_chat_response(
     )
     logger.debug("FINAL GENERATION messages sent to LLM: %r", messages)
 
+    runtime_settings = get_runtime_settings()
+    resolved_provider = llm_provider or runtime_settings.llm_provider
+    resolved_model = llm_model or runtime_settings.llm_model
+
     answer = ""
-    async for piece in get_llm_provider().stream_generate(messages):
+    async for piece in get_llm_provider(llm_provider, llm_model).stream_generate(messages):
         answer += piece
         yield piece
 
-    logger.info("FINAL GENERATION result: %d chars", len(answer))
+    logger.info(
+        "FINAL GENERATION result: %d chars (provider=%s model=%s)",
+        len(answer),
+        resolved_provider,
+        resolved_model,
+    )
     logger.debug("FINAL GENERATION answer: %r", answer)
     logger.info("PIPELINE END conversation_id=%s", conversation_id)
 
-    yield citations
+    yield ChatResult(citations=citations, llm_provider=resolved_provider, llm_model=resolved_model)
 
 
 async def generate_conversation_title(query: str, answer: str) -> str:

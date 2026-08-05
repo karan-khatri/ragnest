@@ -64,7 +64,12 @@ async def list_conversation_ids_for_workspace(workspace_id: str) -> list[str]:
 
 
 async def add_message(
-    conversation_id: str, role: str, content: str, citations: list[dict] | None = None
+    conversation_id: str,
+    role: str,
+    content: str,
+    citations: list[dict] | None = None,
+    llm_provider: str | None = None,
+    llm_model: str | None = None,
 ) -> Message:
     message = Message(
         id=str(uuid.uuid4()),
@@ -72,6 +77,8 @@ async def add_message(
         role=role,
         content=content,
         citations=citations,
+        llm_provider=llm_provider,
+        llm_model=llm_model,
     )
     async with async_session_factory() as session:
         session.add(message)
@@ -96,6 +103,29 @@ async def get_messages(conversation_id: str) -> list[Message]:
             .order_by(Message.created_at.asc())
         )
         return list(result.scalars().all())
+
+
+async def update_conversation_model(
+    conversation_id: str, llm_provider: str | None, llm_model: str | None
+) -> None:
+    """Sets which model this conversation's next replies should use - None
+    for either field means "use the platform default." Only affects replies
+    generated after this call; past assistant Messages keep the
+    llm_provider/llm_model they were actually generated with."""
+    async with async_session_factory() as session:
+        conversation = await session.get(Conversation, conversation_id)
+        if conversation is None:
+            logger.warning("Model update no-op: no conversation with id=%s", conversation_id)
+            return
+        conversation.llm_provider = llm_provider
+        conversation.llm_model = llm_model
+        await session.commit()
+    logger.info(
+        "Conversation model updated: id=%s llm_provider=%r llm_model=%r",
+        conversation_id,
+        llm_provider,
+        llm_model,
+    )
 
 
 async def update_title(conversation_id: str, title: str) -> None:

@@ -300,6 +300,23 @@ export interface paths {
         patch: operations["patch_conversation_api_v1_conversations__conversation_id__patch"];
         trace?: never;
     };
+    "/api/v1/llm-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the models available for conversations to use */
+        get: operations["list_llm_models_api_v1_llm_models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/conversations/{conversation_id}/messages": {
         parameters: {
             query?: never;
@@ -705,6 +722,23 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** APIResponse[list[LLMModelOption]] */
+        APIResponse_list_LLMModelOption__: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Data */
+            data?: components["schemas"]["LLMModelOption"][] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /** AddMemberRequest */
         AddMemberRequest: {
             /**
@@ -874,6 +908,10 @@ export interface components {
             workspace_id: string;
             /** Title */
             title: string | null;
+            /** Llm Provider */
+            llm_provider?: string | null;
+            /** Llm Model */
+            llm_model?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -904,6 +942,10 @@ export interface components {
             workspace_id: string;
             /** Title */
             title: string | null;
+            /** Llm Provider */
+            llm_provider?: string | null;
+            /** Llm Model */
+            llm_model?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -924,6 +966,19 @@ export interface components {
         UpdateConversationRequest: {
             /** Title */
             title?: string | null;
+            /** Llm Provider */
+            llm_provider?: string | null;
+            /** Llm Model */
+            llm_model?: string | null;
+        };
+        /** LLMModelOption */
+        LLMModelOption: {
+            /** Provider */
+            provider: string;
+            /** Model */
+            model: string;
+            /** Label */
+            label: string;
         };
         /** DocumentStatus */
         DocumentStatus: {
@@ -993,6 +1048,10 @@ export interface components {
             content: string;
             /** Citations */
             citations: components["schemas"]["Citation"][] | null;
+            /** Llm Provider */
+            llm_provider?: string | null;
+            /** Llm Model */
+            llm_model?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -1826,6 +1885,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_llm_models_api_v1_llm_models_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_list_LLMModelOption__"];
                 };
             };
         };

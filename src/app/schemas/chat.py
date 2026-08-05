@@ -15,6 +15,12 @@ class CreateConversationRequest(BaseModel):
 
 class UpdateConversationRequest(BaseModel):
     title: str | None = None
+    # Whether these were present in the request body (not just their value)
+    # matters: sending llm_provider=null explicitly clears the override back
+    # to the platform default, vs. omitting it entirely leaves it unchanged -
+    # see patch_conversation()'s use of model_fields_set.
+    llm_provider: str | None = None
+    llm_model: str | None = None
 
 
 class Citation(BaseModel):
@@ -31,6 +37,8 @@ class MessageResponse(BaseModel):
     role: str
     content: str
     citations: list[Citation] | None = None
+    llm_provider: str | None = None
+    llm_model: str | None = None
     created_at: datetime
 
 
@@ -40,9 +48,17 @@ class ConversationResponse(BaseModel):
     id: str
     workspace_id: str
     title: str | None
+    llm_provider: str | None = None
+    llm_model: str | None = None
     created_at: datetime
     updated_at: datetime
 
 
 class ConversationDetail(ConversationResponse):
     messages: list[MessageResponse]
+
+
+class LLMModelOption(BaseModel):
+    provider: str
+    model: str
+    label: str

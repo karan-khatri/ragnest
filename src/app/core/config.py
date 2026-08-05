@@ -64,3 +64,12 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+# A curated menu for the per-conversation model picker (GET /llm-models) -
+# deliberately not free text like the admin RAG-settings fields, since this
+# is the everyday chat UI. Add an entry here to make a model selectable.
+AVAILABLE_LLM_MODELS: list[dict[str, str]] = [
+    {"provider": "ollama", "model": "llama3.2", "label": "Llama 3.2 (local, via Ollama)"},
+    {"provider": "grok", "model": "grok-4", "label": "Grok 4"},
+]

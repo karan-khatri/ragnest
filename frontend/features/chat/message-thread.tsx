@@ -113,6 +113,9 @@ function MessageBubble({ message }: { message: Message }) {
     <div className="text-[15px] leading-7 text-foreground/90">
       <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
       <CitationList citations={message.citations ?? []} />
+      {message.llm_model ? (
+        <p className="mt-2 text-xs text-muted-foreground/70">{message.llm_model}</p>
+      ) : null}
     </div>
   )
 }
