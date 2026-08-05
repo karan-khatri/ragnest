@@ -1,0 +1,9 @@
+node_modules
+.next
+.git
+*.test.ts
+*.test.tsx
+tsconfig.tsbuildinfo
+.env*.local
+PRODUCT.md
+TECHNICAL.md

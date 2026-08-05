@@ -11,6 +11,11 @@ services:
       - POSTGRES_DB=ragnest
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   localstack:
     image: localstack/localstack:3
@@ -22,6 +27,12 @@ services:
       - DEBUG=0
     volumes:
       - localstack_data:/var/lib/localstack
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
 
   weaviate:
     image: semitechnologies/weaviate:1.28.4
@@ -36,8 +47,87 @@ services:
       - ENABLE_MODULES=
     volumes:
       - weaviate_data:/var/lib/weaviate
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/v1/.well-known/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # One-shot: pulls the two models the app needs by default (LLM_PROVIDER=ollama,
+  # OLLAMA_EMBEDDING_MODEL=mxbai-embed-large) so a fresh clone has zero manual
+  # setup. First run downloads a few GB; subsequent runs are instant since
+  # ollama_data persists the model cache. Not needed if you set LLM_PROVIDER=grok
+  # and/or EMBEDDING_PROVIDER=sentence_transformers instead.
+  ollama-init:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "ollama pull llama3.2 && ollama pull mxbai-embed-large"
+    restart: "no"
+
+  backend:
+    build: .
+    ports:
+      - "8123:8123"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+      weaviate:
+        condition: service_healthy
+      ollama-init:
+        condition: service_completed_successfully
+    environment:
+      # Internal, container-to-container URLs (Docker service DNS names) -
+      # everything else keeps Settings' class defaults, which are already
+      # correct (JWT secret, provider choices, model names, etc.).
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/ragnest
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      # Public/browser-facing: presigned S3 uploads go straight from the
+      # browser to LocalStack, so this must be the host-published port, not
+      # the internal service name. See docs/DECISIONS.md.
+      - AWS_PUBLIC_ENDPOINT_URL=http://localhost:4566
+      - WEAVIATE_URL=http://weaviate:8080
+      - OLLAMA_BASE_URL=http://ollama:11434
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Browser-facing (baked in at build time) - the host-published
+        # backend port, not the internal "backend" service name.
+        NEXT_PUBLIC_API_BASE_URL: http://localhost:8123
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
 
 volumes:
   postgres_data:
   localstack_data:
   weaviate_data:
+  ollama_data:
+  hf_cache:

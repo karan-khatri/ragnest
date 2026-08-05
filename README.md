@@ -2,6 +2,26 @@
 
 RagNest is a multi-tenant platform for ingesting documents, generating embeddings, and powering retrieval-augmented search over them.
 
+## Quick start (Docker)
+
+The whole stack - Postgres, LocalStack (S3/SQS), Weaviate, Ollama (local LLM + embeddings), the backend API, and the frontend - runs via Docker Compose. No manual installs, no API keys, nothing to configure by hand.
+
+```bash
+git clone <this repo>
+cd agents-practice
+docker compose up --build
+```
+
+Then open **http://localhost:3000**.
+
+**First run only:** an `ollama-init` service pulls the two models the app needs by default (`llama3.2` for chat, `mxbai-embed-large` for embeddings) - a few GB, so the first `docker compose up` can take several minutes depending on your connection. Everything else (migrations, the S3 bucket, the SQS queue, the Weaviate schema) bootstraps itself automatically on backend startup. Subsequent runs are fast - models and the Postgres/Weaviate/LocalStack data all persist in named volumes, so nothing re-downloads or re-initializes.
+
+If you'd rather not download local models at all, set `LLM_PROVIDER=grok` (needs a `GROK_API_KEY` from [console.x.ai](https://console.x.ai)) and/or `EMBEDDING_PROVIDER=sentence_transformers` as `environment:` overrides on the `backend` service in `docker-compose.yml`, and you can drop the `ollama`/`ollama-init` services entirely.
+
+To stop everything: `docker compose down` (add `-v` to also wipe all data and pulled models).
+
+The sections below cover running the backend and frontend directly on your machine instead - useful for active development (hot reload, debugging, faster iteration), not required just to try the app out.
+
 ## What is included
 
 - Application factory pattern
@@ -30,7 +50,15 @@ src/
 tests/
 ```
 
-## Local setup
+## Local development (without Docker)
+
+Only the backend and frontend run natively here - the infra (Postgres, LocalStack, Weaviate, Ollama) is still easiest to run via Docker:
+
+```bash
+docker compose up -d postgres localstack weaviate ollama ollama-init
+```
+
+`ollama-init` pulls the required models once and exits (`docker compose ps` will show it as "Exited (0)" - that's expected, not a failure) - see "Quick start (Docker)" above for details. Don't run a bare `docker compose up` here, since that also starts the dockerized `backend`/`frontend`, which would collide with the ones you're about to run natively below.
 
 1. Create and activate a virtual environment.
 2. Install dependencies:
@@ -79,6 +107,16 @@ pytest
 
 This project is set up for pytest discovery in VS Code via `.vscode/settings.json`.
 Open the Testing panel, and VS Code should discover tests from the `tests/` folder automatically.
+
+### Frontend
+
+```bash
+cd frontend
+pnpm install
+pnpm dev
+```
+
+Open http://localhost:3000. The frontend talks to the backend at `NEXT_PUBLIC_API_BASE_URL` (defaults to `http://localhost:8123` - see `frontend/lib/api/client.ts` - override it in `frontend/.env.local` if your backend runs somewhere else). Run `pnpm test` for the frontend test suite, and `pnpm run generate:api-types` (with the backend running) to regenerate `frontend/lib/api/schema.d.ts` after changing any backend API schema.
 
 ## Authentication
 
@@ -245,7 +283,7 @@ Note: embeddings (used for retrieval) are separate from chat generation and go t
 The app uses Postgres (via `asyncpg`) with schema managed by Alembic migrations.
 
 ```bash
-docker compose up -d   # starts Postgres alongside the other services
+docker compose up -d postgres   # or see "Local development" above for the full infra set
 ```
 
 Migrations apply automatically on app startup. To manage them manually:

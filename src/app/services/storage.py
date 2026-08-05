@@ -24,6 +24,16 @@ class S3Storage:
             aws_access_key_id=settings.aws_access_key_id,
             aws_secret_access_key=settings.aws_secret_access_key,
         )
+        # Presigned URLs are handed to the browser, which can't necessarily
+        # resolve the same endpoint the backend itself uses internally (e.g.
+        # a Docker service name) - see presign_post().
+        self._presign_client = boto3.client(
+            "s3",
+            endpoint_url=settings.aws_public_endpoint_url,
+            region_name=settings.aws_region,
+            aws_access_key_id=settings.aws_access_key_id,
+            aws_secret_access_key=settings.aws_secret_access_key,
+        )
 
     def ensure_bucket(self) -> None:
         try:
@@ -66,7 +76,7 @@ class S3Storage:
         )
 
     def presign_post(self, key: str, content_type: str, max_size_bytes: int) -> dict[str, Any]:
-        return self._client.generate_presigned_post(
+        return self._presign_client.generate_presigned_post(
             Bucket=self._bucket,
             Key=key,
             Fields={"Content-Type": content_type},

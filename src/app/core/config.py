@@ -13,6 +13,11 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/ragnest"
 
     aws_endpoint_url: str = "http://localhost:4566"
+    # The URL the *browser* uses to reach the S3-compatible store for
+    # presigned uploads (see S3Storage.presign_post). Only differs from
+    # aws_endpoint_url when the backend runs somewhere the browser can't
+    # resolve, e.g. Docker's internal network - see docker-compose.yml.
+    aws_public_endpoint_url: str = "http://localhost:4566"
     aws_region: str = "us-east-1"
     aws_access_key_id: str = "test"
     aws_secret_access_key: str = "test"
