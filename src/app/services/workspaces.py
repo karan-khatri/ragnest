@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections import defaultdict
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
@@ -104,15 +105,24 @@ async def list_members(workspace_id: str) -> list[tuple[User, WorkspaceMembershi
         )
         rows = result.all()
 
-        members: list[tuple[User, WorkspaceMembership, list[str]]] = []
-        for user, membership in rows:
+        # One query for every member's roles, not one query per member (the
+        # old version queried role_result inside this loop - an N+1 that
+        # scaled with workspace size).
+        membership_ids = [membership.id for _, membership in rows]
+        roles_by_membership: dict[str, list[str]] = defaultdict(list)
+        if membership_ids:
             role_result = await session.execute(
-                select(Role.name)
-                .join(WorkspaceMembershipRole, WorkspaceMembershipRole.role_id == Role.id)
-                .where(WorkspaceMembershipRole.membership_id == membership.id)
+                select(WorkspaceMembershipRole.membership_id, Role.name)
+                .join(Role, Role.id == WorkspaceMembershipRole.role_id)
+                .where(WorkspaceMembershipRole.membership_id.in_(membership_ids))
             )
-            members.append((user, membership, [row[0] for row in role_result.all()]))
-        return members
+            for membership_id, role_name in role_result.all():
+                roles_by_membership[membership_id].append(role_name)
+
+        return [
+            (user, membership, roles_by_membership.get(membership.id, []))
+            for user, membership in rows
+        ]
 
 
 async def add_member(workspace_id: str, email: str) -> WorkspaceMembership:

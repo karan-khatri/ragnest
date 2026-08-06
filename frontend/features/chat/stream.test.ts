@@ -112,4 +112,48 @@ describe("streamMessage", () => {
 
     vi.unstubAllGlobals()
   })
+
+  it("refreshes an expired access token and retries the stream once instead of failing", async () => {
+    useAuthStore.setState({ accessToken: "expired-token", user: null, status: "authenticated" })
+    window.localStorage.setItem("ragnest.refreshToken", "refresh-abc")
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString()
+      if (url.includes("/auth/refresh")) {
+        return new Response(
+          JSON.stringify({ access_token: "fresh-token", refresh_token: "refresh-def" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )
+      }
+      // Reject the stream open unless it's using the refreshed token.
+      const authHeader = new Headers(init?.headers).get("Authorization")
+      if (authHeader !== "Bearer fresh-token") {
+        return new Response(null, { status: 401 })
+      }
+      return sseResponse([`data: ${JSON.stringify("hi")}`, "data: [DONE]"])
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const chunks: string[] = []
+    let done = false
+
+    await streamMessage({
+      conversationId: "conv-1",
+      content: "hi",
+      onChunk: (chunk) => chunks.push(chunk),
+      onDone: () => {
+        done = true
+      },
+      onError: (err) => {
+        throw err
+      },
+    })
+
+    expect(chunks).toEqual(["hi"])
+    expect(done).toBe(true)
+    expect(useAuthStore.getState().accessToken).toBe("fresh-token")
+
+    vi.unstubAllGlobals()
+    window.localStorage.removeItem("ragnest.refreshToken")
+  })
 })

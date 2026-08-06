@@ -6,11 +6,13 @@ from contextlib import asynccontextmanager
 import jwt
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi.middleware import SlowAPIMiddleware
 
 from app.api.router import api_router
 from app.core.config import enforce_production_safety, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.rate_limit import limiter
 from app.core.security import decode_token
 from app.db.migrations import run_migrations
 from app.db.session import bootstrap_lock
@@ -130,6 +132,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     register_exception_handlers(app)
+    app.state.limiter = limiter
+    app.add_middleware(SlowAPIMiddleware)
     # Auth uses a Bearer header (not cookies), so allow_credentials stays False —
     # that's also what makes allow_origins=["*"] valid per the CORS spec/browsers,
     # which otherwise reject a wildcard origin combined with credentialed requests.

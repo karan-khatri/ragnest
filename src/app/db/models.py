@@ -280,6 +280,27 @@ class WorkspaceMembershipRole(Base):
     )
 
 
+class RefreshToken(Base):
+    """Server-side record of every issued refresh token, keyed by the JWT's
+    own `jti` claim (see core/security.py). A bare stateless JWT can't be
+    revoked or single-use-rotated - this table is what makes /auth/refresh
+    reject a reused (already-rotated) token, and what /auth/logout and
+    password-change actually revoke. The JWT itself remains the source of
+    truth for its own signature/expiry; this row is only consulted for
+    revocation/rotation state, not to re-derive anything the token already
+    carries."""
+
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
 class RoleChangeAudit(Base):
     """Append-only log of every role grant/revoke - who did it, to/from whom,
     when. Nothing else in the app kept this before (only text log lines)."""

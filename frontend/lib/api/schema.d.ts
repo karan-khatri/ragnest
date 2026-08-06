@@ -64,8 +64,42 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Exchange a refresh token */
+        /** Exchange a refresh token for a new access + refresh token pair */
         post: operations["refresh_api_v1_auth_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke a refresh token, ending that session */
+        post: operations["logout_api_v1_auth_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/change-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change the current user's password */
+        post: operations["change_my_password_api_v1_auth_change_password_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -135,7 +169,7 @@ export interface paths {
         /** List a workspace's members */
         get: operations["list_workspace_members_api_v1_workspaces__workspace_id__members_get"];
         put?: never;
-        /** Add a member to a workspace (owner only) */
+        /** Add a member to a workspace (requires workspace.members.manage) */
         post: operations["add_workspace_member_api_v1_workspaces__workspace_id__members_post"];
         delete?: never;
         options?: never;
@@ -296,7 +330,7 @@ export interface paths {
         delete: operations["delete_conversation_endpoint_api_v1_conversations__conversation_id__delete"];
         options?: never;
         head?: never;
-        /** Rename a conversation (owner only) */
+        /** Rename a conversation, or change its model (owner only) */
         patch: operations["patch_conversation_api_v1_conversations__conversation_id__patch"];
         trace?: never;
     };
@@ -341,7 +375,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List all users (platform admin only) */
+        /** List all users (requires platform.users.manage) */
         get: operations["list_users_api_v1_admin_users_get"];
         put?: never;
         post?: never;
@@ -402,6 +436,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/rag-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the currently active LLM/chunking/embedding/reranker configuration (requires platform.rag_settings.manage) */
+        get: operations["get_rag_settings_api_v1_admin_rag_settings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Change the active LLM/chunking/embedding/reranker configuration at runtime, no restart required (requires platform.rag_settings.manage) */
+        patch: operations["patch_rag_settings_api_v1_admin_rag_settings_patch"];
+        trace?: never;
+    };
     "/api/v1/admin/audit-log": {
         parameters: {
             query?: never;
@@ -426,7 +478,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List every grantable permission (requires platform.roles.manage) */
+        /** List every grantable permission (any authenticated user - read-only, see /roles) */
         get: operations["list_permissions_api_v1_admin_permissions_get"];
         put?: never;
         post?: never;
@@ -443,10 +495,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List every role, seeded and custom, with its permissions (requires platform.roles.manage) */
+        /** List every role, seeded and custom, with its permissions (any authenticated user - read-only; e.g. a workspace owner needs this to see assignable workspace roles even without platform.roles.manage, which only gates creating/deleting/editing roles) */
         get: operations["list_roles_api_v1_admin_roles_get"];
         put?: never;
-        /** Create a custom role with a chosen set of permissions (requires platform.roles.manage) */
+        /** Create a custom role with a chosen set of permissions and rank (requires platform.roles.manage; the new role's rank must be strictly more junior than yours) */
         post: operations["create_new_role_api_v1_admin_roles_post"];
         delete?: never;
         options?: never;
@@ -485,26 +537,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Add or remove a permission from a role (requires platform.roles.manage) */
+        /** Add or remove a permission from a role (requires platform.roles.manage and being strictly senior to the role's rank) */
         patch: operations["patch_role_permission_api_v1_admin_roles__role_id__permissions_patch"];
-        trace?: never;
-    };
-    "/api/v1/admin/rag-settings": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get the currently active LLM/chunking/embedding/reranker configuration (platform admin only) */
-        get: operations["get_rag_settings_api_v1_admin_rag_settings_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Change the active LLM/chunking/embedding/reranker configuration at runtime, no restart required (platform admin only) */
-        patch: operations["patch_rag_settings_api_v1_admin_rag_settings_patch"];
         trace?: never;
     };
 }
@@ -520,6 +554,8 @@ export interface components {
             data?: components["schemas"]["AdminUserResponse"] | null;
             /** Errors */
             errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
                 [key: string]: unknown;
             } | null;
             /** Meta */
@@ -537,6 +573,8 @@ export interface components {
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
             } | null;
             /** Meta */
             meta?: {
@@ -552,6 +590,8 @@ export interface components {
             data?: components["schemas"]["ConversationResponse"] | null;
             /** Errors */
             errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
                 [key: string]: unknown;
             } | null;
             /** Meta */
@@ -569,6 +609,8 @@ export interface components {
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
             } | null;
             /** Meta */
             meta?: {
@@ -585,6 +627,8 @@ export interface components {
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
             } | null;
             /** Meta */
             meta?: {
@@ -600,6 +644,8 @@ export interface components {
             data?: components["schemas"]["MembershipResponse"] | null;
             /** Errors */
             errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
                 [key: string]: unknown;
             } | null;
             /** Meta */
@@ -618,6 +664,44 @@ export interface components {
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[RagSettingsResponse] */
+        APIResponse_RagSettingsResponse_: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            data?: components["schemas"]["RagSettingsResponse"] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[RoleResponse] */
+        APIResponse_RoleResponse_: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            data?: components["schemas"]["RoleResponse"] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
             } | null;
             /** Meta */
             meta?: {
@@ -634,6 +718,8 @@ export interface components {
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
             } | null;
             /** Meta */
             meta?: {
@@ -649,6 +735,8 @@ export interface components {
             data?: components["schemas"]["WorkspaceResponse"] | null;
             /** Errors */
             errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
                 [key: string]: unknown;
             } | null;
             /** Meta */
@@ -667,6 +755,8 @@ export interface components {
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
             } | null;
             /** Meta */
             meta?: {
@@ -684,22 +774,7 @@ export interface components {
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
-            } | null;
-            /** Meta */
-            meta?: {
-                [key: string]: unknown;
-            } | null;
-        };
-        /** APIResponse[list[RoleChangeAuditResponse]] */
-        APIResponse_list_RoleChangeAuditResponse__: {
-            /** Success */
-            success: boolean;
-            /** Message */
-            message: string;
-            /** Data */
-            data?: components["schemas"]["RoleChangeAuditResponse"][] | null;
-            /** Errors */
-            errors?: string[] | {
+            }[] | {
                 [key: string]: unknown;
             } | null;
             /** Meta */
@@ -718,6 +793,8 @@ export interface components {
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
             } | null;
             /** Meta */
             meta?: {
@@ -735,56 +812,7 @@ export interface components {
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
-            } | null;
-            /** Meta */
-            meta?: {
-                [key: string]: unknown;
-            } | null;
-        };
-        /** APIResponse[list[MembershipResponse]] */
-        APIResponse_list_MembershipResponse__: {
-            /** Success */
-            success: boolean;
-            /** Message */
-            message: string;
-            /** Data */
-            data?: components["schemas"]["MembershipResponse"][] | null;
-            /** Errors */
-            errors?: string[] | {
-                [key: string]: unknown;
-            } | null;
-            /** Meta */
-            meta?: {
-                [key: string]: unknown;
-            } | null;
-        };
-        /** APIResponse[list[PresignedUpload]] */
-        APIResponse_list_PresignedUpload__: {
-            /** Success */
-            success: boolean;
-            /** Message */
-            message: string;
-            /** Data */
-            data?: components["schemas"]["PresignedUpload"][] | null;
-            /** Errors */
-            errors?: string[] | {
-                [key: string]: unknown;
-            } | null;
-            /** Meta */
-            meta?: {
-                [key: string]: unknown;
-            } | null;
-        };
-        /** APIResponse[list[WorkspaceResponse]] */
-        APIResponse_list_WorkspaceResponse__: {
-            /** Success */
-            success: boolean;
-            /** Message */
-            message: string;
-            /** Data */
-            data?: components["schemas"]["WorkspaceResponse"][] | null;
-            /** Errors */
-            errors?: string[] | {
+            }[] | {
                 [key: string]: unknown;
             } | null;
             /** Meta */
@@ -803,6 +831,27 @@ export interface components {
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[list[MembershipResponse]] */
+        APIResponse_list_MembershipResponse__: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Data */
+            data?: components["schemas"]["MembershipResponse"][] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
             } | null;
             /** Meta */
             meta?: {
@@ -819,6 +868,46 @@ export interface components {
             data?: components["schemas"]["PermissionResponse"][] | null;
             /** Errors */
             errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[list[PresignedUpload]] */
+        APIResponse_list_PresignedUpload__: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Data */
+            data?: components["schemas"]["PresignedUpload"][] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[list[RoleChangeAuditResponse]] */
+        APIResponse_list_RoleChangeAuditResponse__: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Data */
+            data?: components["schemas"]["RoleChangeAuditResponse"][] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
                 [key: string]: unknown;
             } | null;
             /** Meta */
@@ -837,21 +926,26 @@ export interface components {
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
             } | null;
             /** Meta */
             meta?: {
                 [key: string]: unknown;
             } | null;
         };
-        /** APIResponse[RoleResponse] */
-        APIResponse_RoleResponse_: {
+        /** APIResponse[list[WorkspaceResponse]] */
+        APIResponse_list_WorkspaceResponse__: {
             /** Success */
             success: boolean;
             /** Message */
             message: string;
-            data?: components["schemas"]["RoleResponse"] | null;
+            /** Data */
+            data?: components["schemas"]["WorkspaceResponse"][] | null;
             /** Errors */
             errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
                 [key: string]: unknown;
             } | null;
             /** Meta */
@@ -883,86 +977,6 @@ export interface components {
              */
             created_at: string;
         };
-        /** UpdateUserRoleRequest */
-        UpdateUserRoleRequest: {
-            /** Role */
-            role: string;
-            /** Grant */
-            grant: boolean;
-        };
-        /** RoleChangeAuditResponse */
-        RoleChangeAuditResponse: {
-            /** Id */
-            id: string;
-            /** Actor Id */
-            actor_id: string | null;
-            /** Target User Id */
-            target_user_id: string;
-            /** Workspace Id */
-            workspace_id: string | null;
-            /** Role Name */
-            role_name: string;
-            /** Action */
-            action: string;
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
-        };
-        /** PermissionResponse */
-        PermissionResponse: {
-            /** Key */
-            key: string;
-            /** Description */
-            description: string;
-        };
-        /** RoleResponse */
-        RoleResponse: {
-            /** Id */
-            id: string;
-            /** Name */
-            name: string;
-            /** Scope */
-            scope: string;
-            /** Rank */
-            rank: number;
-            /** Is System */
-            is_system: boolean;
-            /** Permissions */
-            permissions: string[];
-        };
-        /** CreateRoleRequest */
-        CreateRoleRequest: {
-            /** Name */
-            name: string;
-            /** Scope */
-            scope: string;
-            /**
-             * Rank
-             * @default 100
-             */
-            rank: number;
-            /**
-             * Permissions
-             * @default []
-             */
-            permissions: string[];
-        };
-        /** UpdateRoleRequest */
-        UpdateRoleRequest: {
-            /** Name */
-            name?: string | null;
-            /** Rank */
-            rank?: number | null;
-        };
-        /** UpdateRolePermissionRequest */
-        UpdateRolePermissionRequest: {
-            /** Permission */
-            permission: string;
-            /** Grant */
-            grant: boolean;
-        };
         /** AdminWorkspaceResponse */
         AdminWorkspaceResponse: {
             /** Id */
@@ -978,76 +992,6 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
-        };
-        /**
-         * RagSettingsResponse
-         * @description llm_provider: 'ollama' | 'grok'. chunking_strategy: 'char' | 'semantic'.
-         *     embedding_provider: 'ollama' | 'sentence_transformers'. reranker_provider:
-         *     'cross_encoder' | 'none'. Model name fields are free text.
-         */
-        RagSettingsResponse: {
-            /** Llm Provider */
-            llm_provider: string;
-            /** Llm Model */
-            llm_model: string;
-            /** Chunking Strategy */
-            chunking_strategy: string;
-            /** Embedding Provider */
-            embedding_provider: string;
-            /** Ollama Embedding Model */
-            ollama_embedding_model: string;
-            /** St Embedding Model */
-            st_embedding_model: string;
-            /** Reranker Provider */
-            reranker_provider: string;
-            /** Rag Reranker Model */
-            rag_reranker_model: string;
-            /**
-             * Updated At
-             * Format: date-time
-             */
-            updated_at: string;
-            /** Updated By */
-            updated_by: string | null;
-            /** Warning */
-            warning?: string | null;
-        };
-        /** UpdateRagSettingsRequest */
-        UpdateRagSettingsRequest: {
-            /** Llm Provider */
-            llm_provider?: string | null;
-            /** Llm Model */
-            llm_model?: string | null;
-            /** Chunking Strategy */
-            chunking_strategy?: string | null;
-            /** Embedding Provider */
-            embedding_provider?: string | null;
-            /** Ollama Embedding Model */
-            ollama_embedding_model?: string | null;
-            /** St Embedding Model */
-            st_embedding_model?: string | null;
-            /** Reranker Provider */
-            reranker_provider?: string | null;
-            /** Rag Reranker Model */
-            rag_reranker_model?: string | null;
-        };
-        /**
-         * APIResponse[RagSettingsResponse]
-         */
-        APIResponse_RagSettingsResponse_: {
-            /** Success */
-            success: boolean;
-            /** Message */
-            message: string;
-            data?: components["schemas"]["RagSettingsResponse"] | null;
-            /** Errors */
-            errors?: string[] | {
-                [key: string]: unknown;
-            } | null;
-            /** Meta */
-            meta?: {
-                [key: string]: unknown;
-            } | null;
         };
         /** Body_login_api_v1_auth_login_post */
         Body_login_api_v1_auth_login_post: {
@@ -1072,6 +1016,24 @@ export interface components {
              * Format: password
              */
             client_secret?: string | null;
+        };
+        /** ChangePasswordRequest */
+        ChangePasswordRequest: {
+            /** Current Password */
+            current_password: string;
+            /** Password */
+            password: string;
+        };
+        /** Citation */
+        Citation: {
+            /** Document */
+            document: string;
+            /** Page */
+            page: number | null;
+            /** Section */
+            section: string | null;
+            /** Score */
+            score: number;
         };
         /** ConversationDetail */
         ConversationDetail: {
@@ -1135,23 +1097,22 @@ export interface components {
             /** Workspace Id */
             workspace_id: string;
         };
-        /** UpdateConversationRequest */
-        UpdateConversationRequest: {
-            /** Title */
-            title?: string | null;
-            /** Llm Provider */
-            llm_provider?: string | null;
-            /** Llm Model */
-            llm_model?: string | null;
-        };
-        /** LLMModelOption */
-        LLMModelOption: {
-            /** Provider */
-            provider: string;
-            /** Model */
-            model: string;
-            /** Label */
-            label: string;
+        /** CreateRoleRequest */
+        CreateRoleRequest: {
+            /** Name */
+            name: string;
+            /** Scope */
+            scope: string;
+            /**
+             * Rank
+             * @default 100
+             */
+            rank: number;
+            /**
+             * Permissions
+             * @default []
+             */
+            permissions: string[];
         };
         /** DocumentStatus */
         DocumentStatus: {
@@ -1192,6 +1153,15 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** LLMModelOption */
+        LLMModelOption: {
+            /** Provider */
+            provider: string;
+            /** Model */
+            model: string;
+            /** Label */
+            label: string;
+        };
         /** MembershipResponse */
         MembershipResponse: {
             /** User Id */
@@ -1210,13 +1180,6 @@ export interface components {
              */
             created_at: string;
         };
-        /** UpdateMembershipRoleRequest */
-        UpdateMembershipRoleRequest: {
-            /** Role */
-            role: string;
-            /** Grant */
-            grant: boolean;
-        };
         /** MessageResponse */
         MessageResponse: {
             /** Id */
@@ -1226,7 +1189,7 @@ export interface components {
             /** Content */
             content: string;
             /** Citations */
-            citations: components["schemas"]["Citation"][] | null;
+            citations?: components["schemas"]["Citation"][] | null;
             /** Llm Provider */
             llm_provider?: string | null;
             /** Llm Model */
@@ -1237,16 +1200,12 @@ export interface components {
              */
             created_at: string;
         };
-        /** Citation */
-        Citation: {
-            /** Document */
-            document: string;
-            /** Page */
-            page: number | null;
-            /** Section */
-            section: string | null;
-            /** Score */
-            score: number;
+        /** PermissionResponse */
+        PermissionResponse: {
+            /** Key */
+            key: string;
+            /** Description */
+            description: string;
         };
         /** PresignRequest */
         PresignRequest: {
@@ -1268,6 +1227,39 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /**
+         * RagSettingsResponse
+         * @description llm_provider: 'ollama' | 'grok'. chunking_strategy: 'char' | 'semantic'.
+         *     embedding_provider: 'ollama' | 'sentence_transformers'. reranker_provider:
+         *     'cross_encoder' | 'none'. Model name fields are free text.
+         */
+        RagSettingsResponse: {
+            /** Llm Provider */
+            llm_provider: string;
+            /** Llm Model */
+            llm_model: string;
+            /** Chunking Strategy */
+            chunking_strategy: string;
+            /** Embedding Provider */
+            embedding_provider: string;
+            /** Ollama Embedding Model */
+            ollama_embedding_model: string;
+            /** St Embedding Model */
+            st_embedding_model: string;
+            /** Reranker Provider */
+            reranker_provider: string;
+            /** Rag Reranker Model */
+            rag_reranker_model: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Updated By */
+            updated_by: string | null;
+            /** Warning */
+            warning?: string | null;
+        };
         /** RefreshRequest */
         RefreshRequest: {
             /** Refresh Token */
@@ -1282,6 +1274,41 @@ export interface components {
             email: string;
             /** Password */
             password: string;
+        };
+        /** RoleChangeAuditResponse */
+        RoleChangeAuditResponse: {
+            /** Id */
+            id: string;
+            /** Actor Id */
+            actor_id: string | null;
+            /** Target User Id */
+            target_user_id: string;
+            /** Workspace Id */
+            workspace_id: string | null;
+            /** Role Name */
+            role_name: string;
+            /** Action */
+            action: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** RoleResponse */
+        RoleResponse: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Scope */
+            scope: string;
+            /** Rank */
+            rank: number;
+            /** Is System */
+            is_system: boolean;
+            /** Permissions */
+            permissions: string[];
         };
         /** SendMessageRequest */
         SendMessageRequest: {
@@ -1300,10 +1327,66 @@ export interface components {
              */
             token_type: string;
         };
+        /** UpdateConversationRequest */
+        UpdateConversationRequest: {
+            /** Title */
+            title?: string | null;
+            /** Llm Provider */
+            llm_provider?: string | null;
+            /** Llm Model */
+            llm_model?: string | null;
+        };
+        /** UpdateMembershipRoleRequest */
+        UpdateMembershipRoleRequest: {
+            /** Role */
+            role: string;
+            /** Grant */
+            grant: boolean;
+        };
+        /** UpdateRagSettingsRequest */
+        UpdateRagSettingsRequest: {
+            /** Llm Provider */
+            llm_provider?: string | null;
+            /** Llm Model */
+            llm_model?: string | null;
+            /** Chunking Strategy */
+            chunking_strategy?: string | null;
+            /** Embedding Provider */
+            embedding_provider?: string | null;
+            /** Ollama Embedding Model */
+            ollama_embedding_model?: string | null;
+            /** St Embedding Model */
+            st_embedding_model?: string | null;
+            /** Reranker Provider */
+            reranker_provider?: string | null;
+            /** Rag Reranker Model */
+            rag_reranker_model?: string | null;
+        };
+        /** UpdateRolePermissionRequest */
+        UpdateRolePermissionRequest: {
+            /** Permission */
+            permission: string;
+            /** Grant */
+            grant: boolean;
+        };
+        /** UpdateRoleRequest */
+        UpdateRoleRequest: {
+            /** Name */
+            name?: string | null;
+            /** Rank */
+            rank?: number | null;
+        };
         /** UpdateUserRequest */
         UpdateUserRequest: {
             /** Is Active */
             is_active?: boolean | null;
+        };
+        /** UpdateUserRoleRequest */
+        UpdateUserRoleRequest: {
+            /** Role */
+            role: string;
+            /** Grant */
+            grant: boolean;
         };
         /** UserPublic */
         UserPublic: {
@@ -1341,11 +1424,6 @@ export interface components {
             /** Name */
             name: string;
         };
-        /** WorkspaceUpdate */
-        WorkspaceUpdate: {
-            /** Name */
-            name: string;
-        };
         /** WorkspaceResponse */
         WorkspaceResponse: {
             /** Id */
@@ -1364,6 +1442,11 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** WorkspaceUpdate */
+        WorkspaceUpdate: {
+            /** Name */
+            name: string;
         };
     };
     responses: never;
@@ -1493,6 +1576,72 @@ export interface operations {
             };
         };
     };
+    logout_api_v1_auth_logout_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefreshRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_NoneType_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_my_password_api_v1_auth_change_password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_NoneType_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     me_api_v1_auth_me_get: {
         parameters: {
             query?: never;
@@ -1543,6 +1692,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["WorkspaceCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_WorkspaceResponse_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_workspace_endpoint_api_v1_workspaces__workspace_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_NoneType_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_workspace_api_v1_workspaces__workspace_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceUpdate"];
             };
         };
         responses: {
@@ -1632,47 +1847,13 @@ export interface operations {
             };
         };
     };
-    patch_workspace_api_v1_workspaces__workspace_id__patch: {
+    remove_workspace_member_api_v1_workspaces__workspace_id__members__target_user_id__delete: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 workspace_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["WorkspaceUpdate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIResponse_WorkspaceResponse_"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_workspace_endpoint_api_v1_workspaces__workspace_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspace_id: string;
+                target_user_id: string;
             };
             cookie?: never;
         };
@@ -1698,7 +1879,7 @@ export interface operations {
             };
         };
     };
-    remove_workspace_member_api_v1_workspaces__workspace_id__members__target_user_id__delete: {
+    update_workspace_member_role_api_v1_workspaces__workspace_id__members__target_user_id__role_patch: {
         parameters: {
             query?: never;
             header?: never;
@@ -1708,7 +1889,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMembershipRoleRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -2006,6 +2191,37 @@ export interface operations {
             };
         };
     };
+    delete_conversation_endpoint_api_v1_conversations__conversation_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_NoneType_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     patch_conversation_api_v1_conversations__conversation_id__patch: {
         parameters: {
             query?: never;
@@ -2028,37 +2244,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["APIResponse_ConversationResponse_"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_conversation_endpoint_api_v1_conversations__conversation_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                conversation_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIResponse_NoneType_"];
                 };
             };
             /** @description Validation Error */
@@ -2182,6 +2367,41 @@ export interface operations {
             };
         };
     };
+    patch_user_role_api_v1_admin_users__user_id__role_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_AdminUserResponse_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_workspaces_api_v1_admin_workspaces_get: {
         parameters: {
             query?: never;
@@ -2242,41 +2462,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["APIResponse_RagSettingsResponse_"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    patch_user_role_api_v1_admin_users__user_id__role_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateUserRoleRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIResponse_AdminUserResponse_"];
                 };
             };
             /** @description Validation Error */
@@ -2383,6 +2568,37 @@ export interface operations {
             };
         };
     };
+    delete_role_endpoint_api_v1_admin_roles__role_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_NoneType_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     patch_role_api_v1_admin_roles__role_id__patch: {
         parameters: {
             query?: never;
@@ -2418,37 +2634,6 @@ export interface operations {
             };
         };
     };
-    delete_role_endpoint_api_v1_admin_roles__role_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                role_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIResponse_NoneType_"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     patch_role_permission_api_v1_admin_roles__role_id__permissions_patch: {
         parameters: {
             query?: never;
@@ -2461,42 +2646,6 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UpdateRolePermissionRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APIResponse_NoneType_"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_workspace_member_role_api_v1_workspaces__workspace_id__members__target_user_id__role_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspace_id: string;
-                target_user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateMembershipRoleRequest"];
             };
         };
         responses: {

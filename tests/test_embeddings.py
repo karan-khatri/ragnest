@@ -102,3 +102,23 @@ async def test_get_embeddings_reuses_the_cached_instance_when_config_is_unchange
 
     assert first is second
     _reset_cache()
+
+
+async def test_get_embeddings_closes_the_outgoing_instance_on_a_config_change() -> None:
+    """Regression test for a connection-pool leak: OllamaEmbeddings holds an
+    open httpx.AsyncClient, and nothing used to call close() on the instance
+    being replaced when an admin changed embedding settings."""
+    _reset_cache()
+    settings_a = MagicMock(embedding_provider="ollama", ollama_embedding_model="mxbai-embed-large")
+    settings_b = MagicMock(embedding_provider="ollama", ollama_embedding_model="a-different-model")
+
+    with patch("app.services.embeddings.get_runtime_settings", return_value=settings_a):
+        first = await get_embeddings()
+    first.close = AsyncMock()  # type: ignore[method-assign]
+
+    with patch("app.services.embeddings.get_runtime_settings", return_value=settings_b):
+        second = await get_embeddings()
+
+    assert second is not first
+    first.close.assert_awaited_once()
+    _reset_cache()

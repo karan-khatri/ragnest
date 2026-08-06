@@ -1,5 +1,6 @@
 import { API_V1_URL, api, extractErrorMessage } from "@/lib/api/client"
 import type { components } from "@/lib/api/schema"
+import { queryClient } from "@/lib/query-client"
 
 import { getStoredRefreshToken, storeRefreshToken, useAuthStore } from "./store"
 
@@ -74,5 +75,38 @@ export async function restoreSession(): Promise<boolean> {
 }
 
 export function logout(): void {
+  // Must read the refresh token before setUnauthenticated() below, which
+  // clears it from storage as part of resetting local state.
+  const refreshToken = getStoredRefreshToken()
+
   useAuthStore.getState().setUnauthenticated()
+  queryClient.clear()
+
+  if (refreshToken) {
+    // Best-effort and not awaited: local state is already cleared above
+    // regardless of whether this succeeds. This additionally revokes the
+    // token server-side (POST /auth/logout) so a copy of it captured before
+    // logout (e.g. via XSS - see TECHNICAL.md's storage tradeoff note)
+    // can't still be redeemed for a new session after the user logs out.
+    void fetch(`${API_V1_URL}/auth/logout`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    }).catch(() => {})
+  }
+}
+
+export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  const response = await api.POST("/api/v1/auth/change-password", {
+    body: { current_password: currentPassword, password: newPassword },
+  })
+
+  if (response.error) {
+    throw new Error(extractErrorMessage(response.error, "Could not change password"))
+  }
+
+  // The backend revokes every other refresh token on a successful password
+  // change (see docs/DECISIONS.md) - this device's own session should end
+  // too, so the user re-authenticates with the new password everywhere.
+  logout()
 }

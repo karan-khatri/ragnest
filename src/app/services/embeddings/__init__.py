@@ -34,6 +34,7 @@ async def get_embeddings() -> EmbeddingProvider:
         raise ValueError(f"Unsupported embedding provider: {settings.embedding_provider}")
 
     if key != _cached_key:
+        previous_instance = _cached_instance
         if settings.embedding_provider == "ollama":
             _cached_instance = await asyncio.to_thread(OllamaEmbeddings, settings.ollama_embedding_model)
         else:
@@ -41,5 +42,12 @@ async def get_embeddings() -> EmbeddingProvider:
                 SentenceTransformerEmbeddings, settings.st_embedding_model
             )
         _cached_key = key
+        if previous_instance is not None:
+            # Otherwise OllamaEmbeddings' open httpx.AsyncClient (a
+            # connection pool) leaks every time an admin changes the
+            # embedding provider/model - garbage collection doesn't reliably
+            # close it, and nothing else ever calls close() on the instance
+            # being replaced.
+            await previous_instance.close()
     assert _cached_instance is not None
     return _cached_instance

@@ -1,5 +1,6 @@
 "use client"
 
+import { ChangePasswordForm } from "@/features/auth/change-password-form"
 import { useAuthStore } from "@/features/auth/store"
 
 export default function ProfilePage() {
@@ -31,6 +32,13 @@ export default function ProfilePage() {
           </dl>
         </div>
       ) : null}
+
+      <div className="mt-6 rounded-xl border border-border bg-card p-6">
+        <h2 className="mb-4 text-sm font-semibold tracking-tight text-foreground">
+          Change password
+        </h2>
+        <ChangePasswordForm />
+      </div>
     </div>
   )
 }

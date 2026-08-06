@@ -3,6 +3,7 @@ import logging
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from slowapi.errors import RateLimitExceeded
 
 from app.core.responses import error_response
 
@@ -31,6 +32,13 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=exc.status_code,
             content=error_response(message=message).model_dump(),
             headers=exc.headers,
+        )
+
+    @app.exception_handler(RateLimitExceeded)
+    async def handle_rate_limit_exceeded(_: Request, exc: RateLimitExceeded) -> JSONResponse:
+        return JSONResponse(
+            status_code=429,
+            content=error_response(message="Too many requests. Please try again later.").model_dump(),
         )
 
     @app.exception_handler(RequestValidationError)

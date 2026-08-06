@@ -11,7 +11,7 @@ def success_response(data: Any = None, message: str = "Success", meta: dict | No
 
 def error_response(
     message: str,
-    errors: list[str] | dict[str, object] | None = None,
+    errors: list[str] | list[dict[str, object]] | dict[str, object] | None = None,
     meta: dict | None = None,
 ) -> APIResponse[Any]:
     return APIResponse.fail(message=message, errors=errors, meta=meta)

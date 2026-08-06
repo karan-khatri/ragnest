@@ -14,3 +14,13 @@ class EmbeddingProvider(ABC):
     @abstractmethod
     async def embed(self, text: str) -> list[float]:
         """Return an embedding vector for the given text."""
+
+    async def close(self) -> None:
+        """Release any resources held by this provider (e.g. an open HTTP
+        connection pool - see OllamaEmbeddings). Default no-op; override
+        only if there's actually something to release. get_embeddings()
+        (services/embeddings/__init__.py) calls this on the outgoing cached
+        instance right before replacing it with a differently-configured
+        one, so an admin repeatedly changing embedding settings via PATCH
+        /admin/rag-settings doesn't leak a connection pool per change."""
+        return None

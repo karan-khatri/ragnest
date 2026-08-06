@@ -124,13 +124,25 @@ async def update_status(
 
 
 async def delete_document(document_id: str) -> None:
-    """Soft-deletes the Document row (recoverable at the DB level, e.g. for
-    a future admin trash view) but immediately, permanently purges the
-    underlying S3 object and Weaviate vectors - there's no undelete-with-
-    storage-restore flow. Idempotent - a no-op if already deleted."""
+    """Purges the underlying S3 object and Weaviate vectors first, and only
+    soft-deletes the Document row (recoverable at the DB level, e.g. for a
+    future admin trash view) once both purges succeed - not the other order.
+    S3/Weaviate aren't transactional with Postgres, so a mid-operation
+    failure is inevitable eventually; purging first means a failure leaves
+    the document still visible and un-deleted, and simply retrying the same
+    call finishes the job (both purges are no-ops against an already-gone
+    object/already-empty vector set). Marking the row deleted first, as this
+    used to, had the opposite failure mode: delete_document() early-returns
+    for anything already soft-deleted, so a purge failure after a successful
+    soft-delete could never be retried - it permanently orphaned the S3
+    object and Weaviate vectors with no way back in. Idempotent either way
+    if nothing fails."""
     document = await get_document(document_id)
     if document is None or document.deleted_at is not None:
         return
+
+    await get_storage().delete_object(document.s3_key)
+    await get_vector_store().delete_chunks_for_document(document_id)
 
     async with async_session_factory() as session:
         row = await session.get(Document, document_id)
@@ -139,8 +151,6 @@ async def delete_document(document_id: str) -> None:
         row.deleted_at = datetime.now(UTC)
         await session.commit()
 
-    await get_storage().delete_object(document.s3_key)
-    await get_vector_store().delete_chunks_for_document(document_id)
     logger.info(
         "Document deleted: id=%s filename=%r workspace_id=%s",
         document_id,

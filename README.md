@@ -80,13 +80,13 @@ If you delete `.venv`, create it again and rerun the install command above.
 3. Run the service:
 
 ```bash
-uvicorn app.main:app --reload --app-dir src
+uvicorn app.main:app --reload --app-dir src --port 8123
 ```
 
 To run without reload in a more production-like mode:
 
 ```bash
-uvicorn app.main:app --app-dir src
+uvicorn app.main:app --app-dir src --port 8123
 ```
 
 To build the package distribution:
@@ -124,13 +124,13 @@ Requests to `/pdfs/*` require a bearer token.
 
 ```bash
 # 1. Register
-curl -s -X POST http://localhost:8000/api/v1/auth/register \
+curl -s -X POST http://localhost:8123/api/v1/auth/register \
   -H "Content-Type: application/json" \
   -d '{"email": "you@example.com", "password": "supersecret1"}'
 
 # 2. Log in - form-encoded (username/password), not JSON, so Swagger UI's
 #    "Authorize" button works out of the box (OAuth2 password flow)
-curl -s -X POST http://localhost:8000/api/v1/auth/login \
+curl -s -X POST http://localhost:8123/api/v1/auth/login \
   -d "username=you@example.com&password=supersecret1"
 # -> { "access_token": "...", "refresh_token": "...", "token_type": "bearer" }
 ```
@@ -179,7 +179,7 @@ See `.env.example` for all settings (S3/SQS, Weaviate, Ollama, chunking, max upl
 ```bash
 # 1. Request a presigned upload URL (works for one filename or many, in a single call)
 #    <access_token> is from POST /auth/login above
-curl -s -X POST http://localhost:8000/api/v1/pdfs/presign \
+curl -s -X POST http://localhost:8123/api/v1/pdfs/presign \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <access_token>" \
   -d '{"file_names": ["report.pdf"]}'
@@ -196,7 +196,7 @@ curl -s -X POST "<upload_url>" \
   -F "file=@report.pdf"
 
 # 3. Poll status until processing finishes
-curl -s http://localhost:8000/api/v1/pdfs/<document_id> \
+curl -s http://localhost:8123/api/v1/pdfs/<document_id> \
   -H "Authorization: Bearer <access_token>"
 ```
 
@@ -213,12 +213,12 @@ Once a document has finished processing (`status: completed`), you can chat with
 
 ```bash
 # 1. Create a conversation
-curl -s -X POST http://localhost:8000/api/v1/conversations \
+curl -s -X POST http://localhost:8123/api/v1/conversations \
   -H "Authorization: Bearer <access_token>"
 # -> { "data": { "id": "<conversation_id>", ... } }
 
 # 2. Send a message - streams back as Server-Sent Events
-curl -s -N -X POST http://localhost:8000/api/v1/conversations/<conversation_id>/messages \
+curl -s -N -X POST http://localhost:8123/api/v1/conversations/<conversation_id>/messages \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <access_token>" \
   -d '{"content": "What does my document say about X?"}'
@@ -230,7 +230,7 @@ curl -s -N -X POST http://localhost:8000/api/v1/conversations/<conversation_id>/
 #    data: [DONE]
 
 # 3. Fetch the full conversation (persisted user + assistant messages, citations included)
-curl -s http://localhost:8000/api/v1/conversations/<conversation_id> \
+curl -s http://localhost:8123/api/v1/conversations/<conversation_id> \
   -H "Authorization: Bearer <access_token>"
 ```
 

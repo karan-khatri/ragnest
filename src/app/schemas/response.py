@@ -9,7 +9,11 @@ class APIResponse(BaseModel, Generic[DataT]):
     success: bool
     message: str
     data: DataT | None = None
-    errors: list[str] | dict[str, object] | None = None
+    # list[dict] covers RequestValidationError.errors() (see
+    # core/exceptions.py's handle_validation_error) - pydantic's own error
+    # detail shape, not a string list. Without it, every 422 response raised
+    # a second, unrelated validation error trying to build this envelope.
+    errors: list[str] | list[dict[str, object]] | dict[str, object] | None = None
     meta: dict | None = None
 
     @classmethod
@@ -25,7 +29,7 @@ class APIResponse(BaseModel, Generic[DataT]):
     def fail(
         cls,
         message: str,
-        errors: list[str] | dict[str, object] | None = None,
+        errors: list[str] | list[dict[str, object]] | dict[str, object] | None = None,
         meta: dict | None = None,
     ) -> "APIResponse[Any]":
         return cls(success=False, message=message, errors=errors, meta=meta)

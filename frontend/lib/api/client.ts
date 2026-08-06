@@ -1,6 +1,7 @@
 import createClient, { type Middleware } from "openapi-fetch"
 
 import { getStoredRefreshToken, storeRefreshToken, useAuthStore } from "@/features/auth/store"
+import { queryClient } from "@/lib/query-client"
 
 import type { components, paths } from "./schema"
 
@@ -19,7 +20,7 @@ type TokenResponse = components["schemas"]["TokenResponse"]
 
 let refreshPromise: Promise<string | null> | null = null
 
-async function refreshAccessToken(): Promise<string | null> {
+async function doRefresh(): Promise<string | null> {
   const refreshToken = getStoredRefreshToken()
   if (!refreshToken) return null
 
@@ -36,6 +37,19 @@ async function refreshAccessToken(): Promise<string | null> {
   return data.access_token
 }
 
+// Deduped here (not per-caller) so the REST 401 middleware below and the SSE
+// chat stream (features/chat/stream.ts, which can't go through openapi-fetch
+// middleware) share a single in-flight refresh instead of each rotating the
+// refresh token independently if a request and an open stream 401 together.
+export async function refreshAccessToken(): Promise<string | null> {
+  if (!refreshPromise) {
+    refreshPromise = doRefresh().finally(() => {
+      refreshPromise = null
+    })
+  }
+  return refreshPromise
+}
+
 // Injects the bearer token on every request, and on a 401 performs exactly
 // one silent refresh + retry before giving up and clearing the session.
 // See frontend/TECHNICAL.md "Auth & token storage".
@@ -50,14 +64,10 @@ const authMiddleware: Middleware = {
   async onResponse({ request, response }) {
     if (response.status !== 401) return response
 
-    if (!refreshPromise) {
-      refreshPromise = refreshAccessToken().finally(() => {
-        refreshPromise = null
-      })
-    }
-    const newToken = await refreshPromise
+    const newToken = await refreshAccessToken()
     if (!newToken) {
       useAuthStore.getState().setUnauthenticated()
+      queryClient.clear()
       return response
     }
 

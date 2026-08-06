@@ -6,6 +6,7 @@ import pytest
 from app.core.security import (
     create_access_token,
     create_refresh_token,
+    decode_refresh_token,
     decode_token,
     hash_password,
     verify_password,
@@ -26,9 +27,22 @@ def test_access_token_roundtrip() -> None:
 
 
 def test_refresh_token_roundtrip() -> None:
-    token = create_refresh_token("user-456")
+    token = create_refresh_token("user-456", jti="jti-456")
 
     assert decode_token(token, expected_type="refresh") == "user-456"
+
+
+def test_decode_refresh_token_returns_user_id_and_jti() -> None:
+    token = create_refresh_token("user-456", jti="jti-456")
+
+    assert decode_refresh_token(token) == ("user-456", "jti-456")
+
+
+def test_decode_refresh_token_rejects_an_access_token() -> None:
+    token = create_access_token("user-789")
+
+    with pytest.raises(jwt.InvalidTokenError):
+        decode_refresh_token(token)
 
 
 def test_access_token_rejected_as_refresh() -> None:

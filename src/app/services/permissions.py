@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections import defaultdict
+from collections.abc import Sequence
 
 from sqlalchemy import func, select, update
 
@@ -237,6 +239,25 @@ async def get_platform_role_names(user_id: str) -> list[str]:
             .where(UserPlatformRole.user_id == user_id)
         )
         return [row[0] for row in result.all()]
+
+
+async def get_platform_role_names_for_users(user_ids: Sequence[str]) -> dict[str, list[str]]:
+    """Bulk form of get_platform_role_names() - one query for every id in
+    user_ids instead of one query per user. GET /admin/users (admin.py)
+    used to call get_platform_role_names() once per listed user, an N+1
+    query pattern that scaled with the number of users on the platform."""
+    if not user_ids:
+        return {}
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(UserPlatformRole.user_id, Role.name)
+            .join(Role, Role.id == UserPlatformRole.role_id)
+            .where(UserPlatformRole.user_id.in_(user_ids))
+        )
+        roles_by_user: dict[str, list[str]] = defaultdict(list)
+        for user_id, role_name in result.all():
+            roles_by_user[user_id].append(role_name)
+        return roles_by_user
 
 
 async def get_workspace_role_names(membership_id: str) -> list[str]:

@@ -29,6 +29,7 @@ from app.services.permissions import (
     create_role,
     delete_role,
     get_platform_role_names,
+    get_platform_role_names_for_users,
     grant_platform_role,
     list_all_permissions,
     list_all_roles,
@@ -38,14 +39,13 @@ from app.services.permissions import (
     update_role,
 )
 from app.services.rag_settings import get_settings_row, update_runtime_settings
-from app.services.users import list_all_users, update_user
+from app.services.users import get_user_by_id, list_all_users, update_user
 from app.services.workspaces import list_all_workspaces_with_member_counts
 
 router = APIRouter(prefix="/admin")
 
 
-async def _to_admin_user_response(user: User) -> AdminUserResponse:
-    roles = await get_platform_role_names(user.id)
+def _to_admin_user_response(user: User, roles: list[str]) -> AdminUserResponse:
     return AdminUserResponse(
         id=user.id, email=user.email, roles=roles, is_active=user.is_active, created_at=user.created_at,
     )
@@ -60,8 +60,12 @@ async def list_users(
     _: User = Depends(require_platform_permission(PLATFORM_USERS_MANAGE)),
 ) -> APIResponse[list[AdminUserResponse]]:
     users = await list_all_users()
+    # One query for every listed user's roles, not one query per user - see
+    # get_platform_role_names_for_users()'s docstring.
+    roles_by_user = await get_platform_role_names_for_users([u.id for u in users])
     return success_response(
-        data=[await _to_admin_user_response(u) for u in users], message="Users retrieved"
+        data=[_to_admin_user_response(u, roles_by_user.get(u.id, [])) for u in users],
+        message="Users retrieved",
     )
 
 
@@ -76,7 +80,8 @@ async def patch_user(
     _: User = Depends(require_platform_permission(PLATFORM_USERS_MANAGE)),
 ) -> APIResponse[AdminUserResponse]:
     user = await update_user(user_id, is_active=payload.is_active)
-    return success_response(data=await _to_admin_user_response(user), message="User updated")
+    roles = await get_platform_role_names(user.id)
+    return success_response(data=_to_admin_user_response(user, roles), message="User updated")
 
 
 @router.patch(
@@ -93,11 +98,11 @@ async def patch_user_role(
         await grant_platform_role(admin.id, user_id, payload.role)
     else:
         await revoke_platform_role(admin.id, user_id, payload.role)
-    users = await list_all_users()
-    user = next((u for u in users if u.id == user_id), None)
+    user = await get_user_by_id(user_id)
     if user is None:
         raise ServiceError("User not found", status_code=404)
-    return success_response(data=await _to_admin_user_response(user), message="User role updated")
+    roles = await get_platform_role_names(user.id)
+    return success_response(data=_to_admin_user_response(user, roles), message="User role updated")
 
 
 @router.get(
