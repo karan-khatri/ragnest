@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 from app.core.config import get_settings
-from app.services.chunking.base import Chunk, ChunkingStrategy, join_pages_with_offsets, page_for_offset
+from app.services.chunking.base import (
+    Chunk,
+    ChunkingStrategy,
+    join_pages_with_offsets,
+    page_for_offset,
+)
 from app.services.pdf_extraction import PageText
 
 

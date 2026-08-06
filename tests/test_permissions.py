@@ -10,9 +10,11 @@ from app.db.models import RolePermission as RolePermissionModel
 from app.services import permissions as permissions_module
 from app.services.permissions import (
     NO_RANK,
+    PLATFORM_RAG_SETTINGS_MANAGE,
     PLATFORM_ROLES_MANAGE,
     PLATFORM_USERS_MANAGE,
     WORKSPACE_MANAGE,
+    WORKSPACE_MEMBERS_MANAGE,
     bootstrap_grant_platform_role,
     create_role,
     delete_role,
@@ -33,7 +35,7 @@ from app.services.permissions import (
     user_has_platform_permission,
 )
 from app.services.users import create_user
-from app.services.workspaces import add_member, create_workspace, get_membership
+from app.services.workspaces import add_member, create_workspace
 
 pytestmark = pytest.mark.usefixtures("test_db")
 
@@ -327,3 +329,46 @@ async def test_role_changes_are_recorded_in_the_audit_log() -> None:
     assert len(matching) == 1
     assert matching[0].action == "granted"
     assert matching[0].actor_id == admin_id
+
+
+async def test_actor_cannot_grant_a_platform_role_carrying_a_permission_they_dont_hold() -> None:
+    # The rank rule alone isn't enough: rank is independent of what
+    # permissions a role holds. A junior-ranked role holding
+    # platform.users.manage (and therefore able to call the grant endpoint)
+    # must not be able to hand out a more-junior-still role that carries a
+    # stronger permission the actor never held themselves.
+    admin_id = await _make_admin("escalation-admin@example.com")
+    await create_role(admin_id, "escalator", "platform", [PLATFORM_USERS_MANAGE], 50)
+    await create_role(admin_id, "stronger-role", "platform", [PLATFORM_RAG_SETTINGS_MANAGE], 60)
+
+    attacker = await create_user("attacker@example.com", "supersecret1")
+    await grant_platform_role(admin_id, attacker.id, "escalator")
+
+    with pytest.raises(ServiceError):
+        await grant_platform_role(attacker.id, attacker.id, "stronger-role")
+
+
+async def test_actor_can_grant_a_platform_role_whose_permissions_are_a_subset_of_their_own() -> None:
+    admin_id = await _make_admin("subset-grant-admin@example.com")
+    await create_role(admin_id, "narrow-role", "platform", [PLATFORM_USERS_MANAGE], 50)
+    target = await create_user("subset-grant-target@example.com", "supersecret1")
+
+    await grant_platform_role(admin_id, target.id, "narrow-role")
+    assert "narrow-role" in await get_platform_role_names(target.id)
+
+
+async def test_actor_cannot_grant_a_workspace_role_carrying_a_permission_they_dont_hold() -> None:
+    admin_id = await _make_admin("workspace-escalation-admin@example.com")
+    owner = await create_user("workspace-escalation-owner@example.com", "supersecret1")
+    workspace = await create_workspace("Escalation Test", owner.id)
+    await create_role(admin_id, "ws-escalator", "workspace", [WORKSPACE_MEMBERS_MANAGE], 50)
+    await create_role(admin_id, "ws-stronger-role", "workspace", [WORKSPACE_MANAGE], 60)
+
+    attacker = await create_user("ws-attacker@example.com", "supersecret1")
+    attacker_membership = await add_member(workspace.id, "ws-attacker@example.com")
+    await grant_workspace_role(owner.id, attacker_membership.id, attacker.id, workspace.id, "ws-escalator")
+
+    with pytest.raises(ServiceError):
+        await grant_workspace_role(
+            attacker.id, attacker_membership.id, attacker.id, workspace.id, "ws-stronger-role"
+        )

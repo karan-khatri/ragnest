@@ -8,11 +8,12 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
-from app.core.config import get_settings
+from app.core.config import enforce_production_safety, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.security import decode_token
 from app.db.migrations import run_migrations
+from app.db.session import bootstrap_lock
 from app.services.permissions import seed_rbac_defaults
 from app.services.rag_settings import load_runtime_settings
 from app.services.reranker import get_reranker
@@ -40,9 +41,13 @@ async def _bootstrap_infra() -> None:
     await asyncio.to_thread(run_migrations)
     # Must run after migrations (creates the tables they read) and before the
     # eager get_reranker() warmup below, which now reads runtime settings
-    # instead of env-only Settings - see services/rag_settings.py.
-    await load_runtime_settings()
-    await seed_rbac_defaults()
+    # instead of env-only Settings - see services/rag_settings.py. Locked so
+    # two replicas booting at the same time can't both see their respective
+    # singleton/unique rows as "missing" and both try to INSERT - see
+    # db/session.py's bootstrap_lock().
+    async with bootstrap_lock():
+        await load_runtime_settings()
+        await seed_rbac_defaults()
 
     storage = get_storage()
     queue = get_queue()
@@ -55,8 +60,12 @@ async def _bootstrap_infra() -> None:
     await asyncio.to_thread(storage.put_bucket_notification, queue.queue_arn())
     await asyncio.to_thread(vector_store.ensure_schema)
     # Loads (and on first run, downloads) the cross-encoder reranker model
-    # eagerly, so the first real chat request isn't the one stuck waiting on it.
-    await asyncio.to_thread(get_reranker)
+    # eagerly, so the first real chat request isn't the one stuck waiting on
+    # it. get_reranker() is itself async now and threads its own heavy
+    # construction internally - it must be awaited directly here, not passed
+    # to asyncio.to_thread() (which would just create the coroutine without
+    # ever running it).
+    await get_reranker()
 
 
 async def _log_requests(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -114,6 +123,7 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    enforce_production_safety(settings)
     app = FastAPI(
         title=settings.app_name,
         debug=settings.app_debug,

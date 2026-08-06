@@ -1,8 +1,12 @@
+import logging
+
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from app.core.responses import error_response
+
+logger = logging.getLogger(__name__)
 
 
 class ServiceError(Exception):
@@ -34,4 +38,19 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=422,
             content=error_response(message="Validation failed", errors=exc.errors()).model_dump(),
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        """Catch-all for anything not raised as ServiceError/HTTPException -
+        without this, FastAPI's debug mode (app_debug=True, the default -
+        see core/config.py) renders a full Starlette traceback to the caller,
+        potentially including source, local variables, and secrets in scope.
+        Registering a handler for the base Exception class takes priority
+        over that debug page for any unhandled error, regardless of
+        app_debug's value - full detail still goes to the server log."""
+        logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content=error_response(message="Internal server error").model_dump(),
         )

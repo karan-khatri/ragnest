@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 
@@ -192,6 +192,6 @@ async def delete_workspace(workspace_id: str) -> None:
         workspace = await session.get(Workspace, workspace_id)
         if workspace is None or workspace.deleted_at is not None:
             return
-        workspace.deleted_at = datetime.now(timezone.utc)
+        workspace.deleted_at = datetime.now(UTC)
         await session.commit()
     logger.info("Workspace deleted: id=%s", workspace_id)

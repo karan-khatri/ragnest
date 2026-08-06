@@ -128,8 +128,6 @@ def test_owner_can_add_and_remove_members_but_a_member_cannot() -> None:
     _register_and_login(client, "outsider@example.com")
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
-    workspace_id = client.get("/api/v1/workspaces", headers=owner_headers).json()["data"][0]["id"]
-
     create_response = client.post(
         "/api/v1/workspaces", json={"name": "Team Workspace"}, headers=owner_headers
     )

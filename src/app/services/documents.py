@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 
@@ -136,7 +136,7 @@ async def delete_document(document_id: str) -> None:
         row = await session.get(Document, document_id)
         if row is None or row.deleted_at is not None:
             return
-        row.deleted_at = datetime.now(timezone.utc)
+        row.deleted_at = datetime.now(UTC)
         await session.commit()
 
     await get_storage().delete_object(document.s3_key)

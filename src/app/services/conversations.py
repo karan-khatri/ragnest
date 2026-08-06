@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 
@@ -148,7 +148,7 @@ async def delete_conversation(conversation_id: str) -> None:
         if conversation is None or conversation.deleted_at is not None:
             return
         workspace_id = conversation.workspace_id
-        conversation.deleted_at = datetime.now(timezone.utc)
+        conversation.deleted_at = datetime.now(UTC)
         await session.commit()
 
     scoped_documents = await list_documents_for_workspace(workspace_id, conversation_id=conversation_id)

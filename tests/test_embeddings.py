@@ -53,18 +53,18 @@ async def test_sentence_transformer_embed_returns_vector() -> None:
     fake_model.encode.assert_called_once_with("hello", convert_to_numpy=True)
 
 
-def test_get_embeddings_returns_ollama_for_default_setting() -> None:
+async def test_get_embeddings_returns_ollama_for_default_setting() -> None:
     _reset_cache()
     fake_settings = MagicMock(embedding_provider="ollama", ollama_embedding_model="mxbai-embed-large")
 
     with patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings):
-        provider = get_embeddings()
+        provider = await get_embeddings()
 
     assert isinstance(provider, OllamaEmbeddings)
     _reset_cache()
 
 
-def test_get_embeddings_returns_sentence_transformers_when_configured() -> None:
+async def test_get_embeddings_returns_sentence_transformers_when_configured() -> None:
     _reset_cache()
     fake_settings = MagicMock(
         embedding_provider="sentence_transformers", st_embedding_model="BAAI/bge-base-en-v1.5"
@@ -75,32 +75,30 @@ def test_get_embeddings_returns_sentence_transformers_when_configured() -> None:
         patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings),
         patch("app.services.embeddings.sentence_transformer.SentenceTransformer", return_value=fake_model),
     ):
-        provider = get_embeddings()
+        provider = await get_embeddings()
 
     assert isinstance(provider, SentenceTransformerEmbeddings)
     _reset_cache()
 
 
-def test_get_embeddings_raises_for_unsupported_provider() -> None:
+async def test_get_embeddings_raises_for_unsupported_provider() -> None:
     _reset_cache()
     fake_settings = MagicMock(embedding_provider="made-up-provider")
 
-    with (
-        patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings),
-        pytest.raises(ValueError, match="Unsupported embedding provider"),
-    ):
-        get_embeddings()
+    with patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings):
+        with pytest.raises(ValueError, match="Unsupported embedding provider"):
+            await get_embeddings()
 
     _reset_cache()
 
 
-def test_get_embeddings_reuses_the_cached_instance_when_config_is_unchanged() -> None:
+async def test_get_embeddings_reuses_the_cached_instance_when_config_is_unchanged() -> None:
     _reset_cache()
     fake_settings = MagicMock(embedding_provider="ollama", ollama_embedding_model="mxbai-embed-large")
 
     with patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings):
-        first = get_embeddings()
-        second = get_embeddings()
+        first = await get_embeddings()
+        second = await get_embeddings()
 
     assert first is second
     _reset_cache()

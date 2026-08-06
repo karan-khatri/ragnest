@@ -275,7 +275,7 @@ async def stream_chat_response(
         logger.info("TRANSLATION intent detected - skipping retrieval entirely")
     else:
         logger.info("EMBEDDING request: text=%r", rewrite_result.query)
-        query_vector = await get_embeddings().embed(rewrite_result.query)
+        query_vector = await (await get_embeddings()).embed(rewrite_result.query)
         logger.info("EMBEDDING result: dim=%d preview=%s", len(query_vector), query_vector[:5])
 
         strategy = get_strategy(rewrite_result.intent)
@@ -289,7 +289,7 @@ async def stream_chat_response(
         )
         logger.info("RETRIEVAL STRATEGY: intent=%s", rewrite_result.intent.value)
         candidates = await strategy.retrieve(ctx)
-        reranked = await get_reranker().rerank(rewrite_result.query, candidates)
+        reranked = await (await get_reranker()).rerank(rewrite_result.query, candidates)
         top_chunks = await strategy.postprocess(reranked, ctx)
         logger.info(
             "TOP-K SELECTION: intent=%s keeping %d chunk(s): %s",

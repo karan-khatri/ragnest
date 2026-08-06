@@ -124,7 +124,10 @@ async def list_workspaces(
 @router.get(
     "/rag-settings",
     response_model=APIResponse[RagSettingsResponse],
-    summary="Get the currently active LLM/chunking/embedding/reranker configuration (requires platform.rag_settings.manage)",
+    summary=(
+        "Get the currently active LLM/chunking/embedding/reranker configuration "
+        "(requires platform.rag_settings.manage)"
+    ),
 )
 async def get_rag_settings(
     _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),

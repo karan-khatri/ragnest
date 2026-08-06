@@ -194,7 +194,7 @@ async def _retrieve_comparison(ctx: RetrievalContext) -> list[dict[str, object]]
         )
         return await _retrieve_general(ctx)
 
-    embeddings = get_embeddings()
+    embeddings = await get_embeddings()
     pool_size = ctx.settings.rag_candidate_pool_size
     per_entity_ranked: list[list[dict[str, object]]] = []
     for entity in ctx.entities:

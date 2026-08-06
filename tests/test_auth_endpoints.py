@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -72,3 +74,22 @@ def test_presign_requires_authentication() -> None:
     )
     assert authenticated.status_code == 200
     assert authenticated.json()["data"][0]["file_name"] == "a.pdf"
+
+
+def test_an_unhandled_exception_returns_a_generic_500_not_a_debug_traceback() -> None:
+    client = TestClient(app, raise_server_exceptions=False)
+    token = _register_and_login(client, "crash-test@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    with patch(
+        "app.api.v1.endpoints.auth.get_platform_permissions",
+        side_effect=RuntimeError("boom - some unexpected internal failure"),
+    ):
+        response = client.get("/api/v1/auth/me", headers=headers)
+
+    assert response.status_code == 500
+    assert response.json()["message"] == "Internal server error"
+    # The real exception message/type/traceback must never reach the caller.
+    assert "boom" not in response.text
+    assert "RuntimeError" not in response.text
+    assert "Traceback" not in response.text

@@ -200,6 +200,35 @@ def _require_senior(actor_rank: int, target_rank: int) -> None:
         raise ServiceError("You can't manage a role at or above your own rank", status_code=403)
 
 
+async def _role_permission_keys(session, role_id: str) -> set[str]:
+    result = await session.execute(
+        select(Permission.key)
+        .join(RolePermission, RolePermission.permission_id == Permission.id)
+        .where(RolePermission.role_id == role_id)
+    )
+    return {row[0] for row in result.all()}
+
+
+def _require_actor_already_holds(
+    actor_permissions: set[str], role_permission_keys: set[str], role_name: str
+) -> None:
+    """Closes a self-escalation gap the rank rule alone doesn't: rank governs
+    *seniority* over a role, completely independent of what permissions that
+    role actually carries (by design - see Role's docstring). Without this,
+    a junior-ranked role holding e.g. platform.users.manage could grant a
+    more senior-but-still-junior-to-the-actor role that carries a stronger
+    permission the actor never held themselves - handing out power they
+    don't have. An actor may only grant a role whose permissions are a
+    subset of what they already hold."""
+    missing = role_permission_keys - actor_permissions
+    if missing:
+        raise ServiceError(
+            f"You can't grant {role_name!r} - it carries permission(s) you don't hold yourself: "
+            f"{sorted(missing)}",
+            status_code=403,
+        )
+
+
 async def get_platform_role_names(user_id: str) -> list[str]:
     async with async_session_factory() as session:
         result = await session.execute(
@@ -259,7 +288,9 @@ async def bootstrap_grant_platform_role(target_user_id: str, role_name: str) -> 
     )
 
 
-async def bootstrap_grant_workspace_role(membership_id: str, target_user_id: str, workspace_id: str, role_name: str) -> None:
+async def bootstrap_grant_workspace_role(
+    membership_id: str, target_user_id: str, workspace_id: str, role_name: str
+) -> None:
     """Same escape hatch as bootstrap_grant_platform_role(), for workspace-
     scoped roles - e.g. adding a second workspace_owner (rank 0) to an
     existing workspace, which grant_workspace_role() can never do once one
@@ -290,9 +321,12 @@ async def bootstrap_grant_workspace_role(membership_id: str, target_user_id: str
 
 async def grant_platform_role(actor_id: str, target_user_id: str, role_name: str) -> None:
     actor_rank = await get_effective_platform_rank(actor_id)
+    actor_permissions = await get_platform_permissions(actor_id)
     async with async_session_factory() as session:
         role = await _get_role(session, role_name, expected_scope="platform")
         _require_senior(actor_rank, role.rank)
+        role_permission_keys = await _role_permission_keys(session, role.id)
+        _require_actor_already_holds(actor_permissions, role_permission_keys, role_name)
         existing = await session.execute(
             select(UserPlatformRole).where(
                 UserPlatformRole.user_id == target_user_id, UserPlatformRole.role_id == role.id
@@ -343,9 +377,12 @@ async def grant_workspace_role(
     actor_id: str, membership_id: str, target_user_id: str, workspace_id: str, role_name: str
 ) -> None:
     actor_rank = await get_effective_workspace_rank(actor_id, workspace_id)
+    actor_permissions = await get_workspace_permissions(actor_id, workspace_id)
     async with async_session_factory() as session:
         role = await _get_role(session, role_name, expected_scope="workspace")
         _require_senior(actor_rank, role.rank)
+        role_permission_keys = await _role_permission_keys(session, role.id)
+        _require_actor_already_holds(actor_permissions, role_permission_keys, role_name)
         existing = await session.execute(
             select(WorkspaceMembershipRole).where(
                 WorkspaceMembershipRole.membership_id == membership_id,

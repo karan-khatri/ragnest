@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
 from app.services.embeddings.ollama import OllamaEmbeddings
 from app.services.embeddings.sentence_transformer import SentenceTransformerEmbeddings
@@ -15,7 +17,13 @@ _cached_key: tuple[str, str] | None = None
 _cached_instance: EmbeddingProvider | None = None
 
 
-def get_embeddings() -> EmbeddingProvider:
+async def get_embeddings() -> EmbeddingProvider:
+    """async so a cache-miss (first call after an admin changes embedding
+    settings) can load the model off-thread instead of blocking the event
+    loop - SentenceTransformerEmbeddings' constructor can download/load a
+    real model from disk, and this used to run synchronously on whichever
+    request happened to call it first, stalling every other concurrent
+    request for the duration."""
     global _cached_key, _cached_instance
     settings = get_runtime_settings()
     if settings.embedding_provider == "ollama":
@@ -27,9 +35,11 @@ def get_embeddings() -> EmbeddingProvider:
 
     if key != _cached_key:
         if settings.embedding_provider == "ollama":
-            _cached_instance = OllamaEmbeddings(settings.ollama_embedding_model)
+            _cached_instance = await asyncio.to_thread(OllamaEmbeddings, settings.ollama_embedding_model)
         else:
-            _cached_instance = SentenceTransformerEmbeddings(settings.st_embedding_model)
+            _cached_instance = await asyncio.to_thread(
+                SentenceTransformerEmbeddings, settings.st_embedding_model
+            )
         _cached_key = key
     assert _cached_instance is not None
     return _cached_instance

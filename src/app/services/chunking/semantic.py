@@ -95,7 +95,7 @@ async def _semantic_group(
     if not sentences:
         return []
 
-    embeddings = get_embeddings()
+    embeddings = await get_embeddings()
     chunks: list[tuple[str, int]] = []
     current_sentences = [sentences[0]]
     current_offset = offsets[0]

@@ -137,12 +137,19 @@ class PDFIngestionWorker:
             if document is None:
                 raise ValueError(f"No document record found for {document_id}")
 
-            pages = extract_pages(pdf_bytes)
+            # pypdf's extract_text() is pure-Python and synchronous - for a
+            # dense/adversarial PDF (up to the 50MB cap) this can take long
+            # enough to stall the whole process's event loop, since this
+            # worker runs in the same process as the FastAPI app (see
+            # main.py) - blocking chat/auth/every other tenant's requests
+            # for the duration. Thread it like every other blocking call
+            # already is (S3, SQS, Weaviate, sentence-transformers).
+            pages = await asyncio.to_thread(extract_pages, pdf_bytes)
             chunks = await get_chunker().chunk(pages)
             if not chunks:
                 raise ValueError("No extractable text found in PDF")
 
-            embeddings_client = get_embeddings()
+            embeddings_client = await get_embeddings()
             embedded: list[tuple[Chunk, list[float]]] = []
             for chunk in chunks:
                 embedded.extend(await self._embed_chunk(embeddings_client, chunk, document_id))

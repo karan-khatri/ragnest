@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import (
     JSON,
@@ -20,7 +20,7 @@ from app.db.base import Base
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class User(Base):
@@ -44,7 +44,7 @@ class Workspace(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     created_by: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -62,10 +62,15 @@ class WorkspaceMembership(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     workspace_id: Mapped[str] = mapped_column(
+        # The (workspace_id, user_id) unique constraint above already covers
+        # lookups filtered by workspace_id alone (leftmost column of a
+        # composite btree index) - no separate index needed here.
         String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
     )
     user_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+        # NOT covered by the composite unique index above (it's the second
+        # column) - needed for "every workspace a user belongs to" lookups.
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     # Workspace-level roles live in workspace_membership_roles, not a column
     # here - see Permission/Role/WorkspaceMembershipRole below.
@@ -77,13 +82,13 @@ class Document(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     workspace_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
     )
     conversation_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+        String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
     )
     s3_key: Mapped[str] = mapped_column(String(512), nullable=False)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -105,10 +110,10 @@ class Conversation(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     workspace_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
     )
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # The model this conversation currently uses for new replies - nullable
@@ -129,7 +134,7 @@ class Message(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     conversation_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True
     )
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
@@ -224,11 +229,17 @@ class Role(Base):
 class RolePermission(Base):
     __tablename__ = "role_permissions"
 
+    # The composite PK below already indexes (role_id, permission_id)
+    # together, covering "every permission for role X" lookups (role_id is
+    # the leftmost column) - but NOT "every role granting permission Y"
+    # (permission_id alone), nor does it help Postgres's FK cascade-delete
+    # machinery find matching rows quickly when a Permission is deleted by
+    # permission_id - hence the explicit second index.
     role_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True
     )
     permission_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("permissions.id", ondelete="CASCADE"), primary_key=True
+        String(36), ForeignKey("permissions.id", ondelete="CASCADE"), primary_key=True, index=True
     )
 
 
@@ -237,11 +248,16 @@ class UserPlatformRole(Base):
 
     __tablename__ = "user_platform_roles"
 
+    # PK (user_id, role_id) covers "every role for user X" (get_platform_
+    # permissions/role_names, get_effective_platform_rank - all filter by
+    # user_id). role_id alone (needed when a Role is deleted, to cascade)
+    # isn't covered by that composite index's leftmost column - indexed
+    # explicitly below.
     user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     role_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True
+        String(36), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True, index=True
     )
 
 
@@ -253,11 +269,14 @@ class WorkspaceMembershipRole(Base):
 
     __tablename__ = "workspace_membership_roles"
 
+    # Same reasoning as UserPlatformRole above: the composite PK covers
+    # membership_id-based lookups (the hot path), role_id needs its own
+    # index for Role-deletion cascades to avoid a sequential scan.
     membership_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("workspace_memberships.id", ondelete="CASCADE"), primary_key=True
     )
     role_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True
+        String(36), ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True, index=True
     )
 
 
@@ -270,13 +289,13 @@ class RoleChangeAudit(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     actor_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     target_user_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     workspace_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True, index=True
     )
     role_name: Mapped[str] = mapped_column(String(50), nullable=False)
     action: Mapped[str] = mapped_column(String(10), nullable=False)
