@@ -29,6 +29,7 @@ class DocumentStatus(BaseModel):
 
     id: str
     workspace_id: str
+    user_id: str
     conversation_id: str | None = None
     original_filename: str
     status: str

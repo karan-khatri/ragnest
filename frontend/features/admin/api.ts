@@ -122,10 +122,42 @@ export function useRoles() {
 export function useCreateRole() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async (payload: { name: string; scope: string; permissions: string[] }): Promise<Role> => {
+    mutationFn: async (payload: {
+      name: string
+      scope: string
+      rank: number
+      permissions: string[]
+    }): Promise<Role> => {
       const response = await api.POST("/api/v1/admin/roles", { body: payload })
       if (response.error || !response.data?.data) {
         throw new Error(extractErrorMessage(response.error, "Could not create role"))
+      }
+      return response.data.data
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "roles"] })
+    },
+  })
+}
+
+export function useUpdateRole() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({
+      roleId,
+      name,
+      rank,
+    }: {
+      roleId: string
+      name?: string
+      rank?: number
+    }): Promise<Role> => {
+      const response = await api.PATCH("/api/v1/admin/roles/{role_id}", {
+        params: { path: { role_id: roleId } },
+        body: { name, rank },
+      })
+      if (response.error || !response.data?.data) {
+        throw new Error(extractErrorMessage(response.error, "Could not update role"))
       }
       return response.data.data
     },

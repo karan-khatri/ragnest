@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from app.core.exceptions import ServiceError
 from app.db.models import (
@@ -51,11 +51,17 @@ _PLATFORM_ADMIN_PERMISSIONS = [
 _WORKSPACE_OWNER_PERMISSIONS = [
     WORKSPACE_MANAGE, WORKSPACE_MEMBERS_MANAGE, WORKSPACE_DOCUMENTS_DELETE,
 ]
+# (name, scope, permission_keys, rank) - rank: lower = more senior, 0 = top.
+# See Role's docstring (db/models.py) for the full rank/scope semantics.
 _SEEDED_ROLES = [
-    ("platform_admin", "platform", _PLATFORM_ADMIN_PERMISSIONS),
-    ("workspace_owner", "workspace", _WORKSPACE_OWNER_PERMISSIONS),
-    ("workspace_member", "workspace", []),
+    ("platform_admin", "platform", _PLATFORM_ADMIN_PERMISSIONS, 0),
+    ("workspace_owner", "workspace", _WORKSPACE_OWNER_PERMISSIONS, 0),
+    ("workspace_member", "workspace", [], 100),
 ]
+
+# Effective rank returned for a user who holds no role in the relevant scope
+# - larger than any real rank, so "no role" always compares as "no authority."
+NO_RANK = 10**9
 
 
 async def seed_rbac_defaults() -> None:
@@ -78,12 +84,21 @@ async def seed_rbac_defaults() -> None:
                 await session.flush()
                 existing_permissions[key] = permission.id
 
-        existing_roles = dict((await session.execute(select(Role.name, Role.id))).all())
-        for name, scope, permission_keys in _SEEDED_ROLES:
+        existing_roles = {
+            row[0]: row[1]
+            for row in (await session.execute(select(Role.name, Role.id))).all()
+        }
+        for name, scope, permission_keys, rank in _SEEDED_ROLES:
             if name in existing_roles:
                 role_id = existing_roles[name]
+                # Self-heal rank too, same reasoning as permissions below - a
+                # future change to a seeded role's rank in code should take
+                # effect on an existing deployment, not just a fresh one.
+                await session.execute(
+                    update(Role).where(Role.id == role_id, Role.rank != rank).values(rank=rank)
+                )
             else:
-                role = Role(id=str(uuid.uuid4()), name=name, scope=scope, is_system=True)
+                role = Role(id=str(uuid.uuid4()), name=name, scope=scope, rank=rank, is_system=True)
                 session.add(role)
                 await session.flush()
                 role_id = role.id
@@ -143,6 +158,48 @@ async def get_workspace_permissions(user_id: str, workspace_id: str) -> set[str]
         return {row[0] for row in result.all()}
 
 
+async def get_effective_platform_rank(user_id: str) -> int:
+    """Lowest (most senior) rank among the user's platform role grants.
+    NO_RANK if they hold none - "no role" always compares as "no authority,"
+    so such a user can never manage/grant any platform role."""
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(func.min(Role.rank))
+            .join(UserPlatformRole, UserPlatformRole.role_id == Role.id)
+            .where(UserPlatformRole.user_id == user_id)
+        )
+        rank = result.scalar_one_or_none()
+        return NO_RANK if rank is None else rank
+
+
+async def get_effective_workspace_rank(user_id: str, workspace_id: str) -> int:
+    """Same as get_effective_platform_rank, scoped to one workspace."""
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(func.min(Role.rank))
+            .join(WorkspaceMembershipRole, WorkspaceMembershipRole.role_id == Role.id)
+            .join(
+                WorkspaceMembership,
+                WorkspaceMembership.id == WorkspaceMembershipRole.membership_id,
+            )
+            .where(
+                WorkspaceMembership.workspace_id == workspace_id,
+                WorkspaceMembership.user_id == user_id,
+            )
+        )
+        rank = result.scalar_one_or_none()
+        return NO_RANK if rank is None else rank
+
+
+def _require_senior(actor_rank: int, target_rank: int) -> None:
+    """The core hierarchy rule: an actor may only manage/grant a role whose
+    rank is strictly greater (more junior) than their own - never a role at
+    their own rank or above, even one they hold themselves. See Role's
+    docstring (db/models.py) and docs/DECISIONS.md for why."""
+    if actor_rank >= target_rank:
+        raise ServiceError("You can't manage a role at or above your own rank", status_code=403)
+
+
 async def get_platform_role_names(user_id: str) -> list[str]:
     async with async_session_factory() as session:
         result = await session.execute(
@@ -171,9 +228,71 @@ async def user_has_workspace_permission(user_id: str, workspace_id: str, permiss
     return permission_key in await get_workspace_permissions(user_id, workspace_id)
 
 
-async def grant_platform_role(actor_id: str, target_user_id: str, role_name: str) -> None:
+async def bootstrap_grant_platform_role(target_user_id: str, role_name: str) -> None:
+    """Grants a platform role with NO actor/rank check - deliberately not
+    reachable via any HTTP endpoint. Under the strict rank rule, nobody -
+    not even an existing rank-0 platform_admin - can ever grant a rank-0
+    role to anyone via grant_platform_role(), including a second admin
+    account, since that's "a role at your own rank." This is the sanctioned
+    way to create the first platform_admin or add another one: call it
+    directly from a script/shell, not through the API. See docs/DECISIONS.md."""
     async with async_session_factory() as session:
         role = await _get_role(session, role_name, expected_scope="platform")
+        existing = await session.execute(
+            select(UserPlatformRole).where(
+                UserPlatformRole.user_id == target_user_id, UserPlatformRole.role_id == role.id
+            )
+        )
+        if existing.scalar_one_or_none() is not None:
+            return
+        session.add(UserPlatformRole(user_id=target_user_id, role_id=role.id))
+        session.add(
+            RoleChangeAudit(
+                id=str(uuid.uuid4()), actor_id=None, target_user_id=target_user_id,
+                workspace_id=None, role_name=role_name, action="granted",
+            )
+        )
+        await session.commit()
+    logger.warning(
+        "Platform role bootstrap-granted (no rank check): role=%s target_user_id=%s",
+        role_name, target_user_id,
+    )
+
+
+async def bootstrap_grant_workspace_role(membership_id: str, target_user_id: str, workspace_id: str, role_name: str) -> None:
+    """Same escape hatch as bootstrap_grant_platform_role(), for workspace-
+    scoped roles - e.g. adding a second workspace_owner (rank 0) to an
+    existing workspace, which grant_workspace_role() can never do once one
+    owner already exists."""
+    async with async_session_factory() as session:
+        role = await _get_role(session, role_name, expected_scope="workspace")
+        existing = await session.execute(
+            select(WorkspaceMembershipRole).where(
+                WorkspaceMembershipRole.membership_id == membership_id,
+                WorkspaceMembershipRole.role_id == role.id,
+            )
+        )
+        if existing.scalar_one_or_none() is not None:
+            return
+        session.add(WorkspaceMembershipRole(membership_id=membership_id, role_id=role.id))
+        session.add(
+            RoleChangeAudit(
+                id=str(uuid.uuid4()), actor_id=None, target_user_id=target_user_id,
+                workspace_id=workspace_id, role_name=role_name, action="granted",
+            )
+        )
+        await session.commit()
+    logger.warning(
+        "Workspace role bootstrap-granted (no rank check): role=%s membership_id=%s workspace_id=%s",
+        role_name, membership_id, workspace_id,
+    )
+
+
+async def grant_platform_role(actor_id: str, target_user_id: str, role_name: str) -> None:
+    actor_rank = await get_effective_platform_rank(actor_id)
+    async with async_session_factory() as session:
+        role = await _get_role(session, role_name, expected_scope="platform")
+        _require_senior(actor_rank, role.rank)
         existing = await session.execute(
             select(UserPlatformRole).where(
                 UserPlatformRole.user_id == target_user_id, UserPlatformRole.role_id == role.id
@@ -195,8 +314,10 @@ async def grant_platform_role(actor_id: str, target_user_id: str, role_name: str
 
 
 async def revoke_platform_role(actor_id: str, target_user_id: str, role_name: str) -> None:
+    actor_rank = await get_effective_platform_rank(actor_id)
     async with async_session_factory() as session:
         role = await _get_role(session, role_name, expected_scope="platform")
+        _require_senior(actor_rank, role.rank)
         result = await session.execute(
             select(UserPlatformRole).where(
                 UserPlatformRole.user_id == target_user_id, UserPlatformRole.role_id == role.id
@@ -221,8 +342,10 @@ async def revoke_platform_role(actor_id: str, target_user_id: str, role_name: st
 async def grant_workspace_role(
     actor_id: str, membership_id: str, target_user_id: str, workspace_id: str, role_name: str
 ) -> None:
+    actor_rank = await get_effective_workspace_rank(actor_id, workspace_id)
     async with async_session_factory() as session:
         role = await _get_role(session, role_name, expected_scope="workspace")
+        _require_senior(actor_rank, role.rank)
         existing = await session.execute(
             select(WorkspaceMembershipRole).where(
                 WorkspaceMembershipRole.membership_id == membership_id,
@@ -248,8 +371,10 @@ async def grant_workspace_role(
 async def revoke_workspace_role(
     actor_id: str, membership_id: str, target_user_id: str, workspace_id: str, role_name: str
 ) -> None:
+    actor_rank = await get_effective_workspace_rank(actor_id, workspace_id)
     async with async_session_factory() as session:
         role = await _get_role(session, role_name, expected_scope="workspace")
+        _require_senior(actor_rank, role.rank)
         result = await session.execute(
             select(WorkspaceMembershipRole).where(
                 WorkspaceMembershipRole.membership_id == membership_id,
@@ -299,9 +424,17 @@ async def list_all_roles() -> list[tuple[Role, list[str]]]:
         return roles_with_permissions
 
 
-async def create_role(name: str, scope: str, permission_keys: list[str]) -> Role:
+async def create_role(actor_id: str, name: str, scope: str, permission_keys: list[str], rank: int) -> Role:
+    """Creates a role. Requires the actor's platform rank to be strictly
+    senior to the new role's rank (can't create a peer or senior role) and
+    every permission key to actually belong to this scope (a
+    "workspace"-scope role can't hold "platform.*" keys or vice versa - the
+    bug that made an earlier hand-made "super_admin" role non-functional)."""
     if scope not in ("platform", "workspace"):
         raise ServiceError(f"Invalid scope: {scope!r} (must be 'platform' or 'workspace')", status_code=400)
+
+    actor_rank = await get_effective_platform_rank(actor_id)
+    _require_senior(actor_rank, rank)
 
     async with async_session_factory() as session:
         existing = await session.execute(select(Role).where(Role.name == name))
@@ -315,53 +448,104 @@ async def create_role(name: str, scope: str, permission_keys: list[str]) -> Role
         if unknown_keys:
             raise ServiceError(f"Unknown permission key(s): {unknown_keys}", status_code=400)
 
-        role = Role(id=str(uuid.uuid4()), name=name, scope=scope, is_system=False)
+        mismatched_keys = [key for key in permission_keys if not key.startswith(f"{scope}.")]
+        if mismatched_keys:
+            raise ServiceError(
+                f"Permission key(s) don't match this role's scope ({scope!r}): {mismatched_keys}",
+                status_code=400,
+            )
+
+        role = Role(id=str(uuid.uuid4()), name=name, scope=scope, rank=rank, is_system=False)
         session.add(role)
         await session.flush()
         for key in permission_keys:
             session.add(RolePermission(role_id=role.id, permission_id=available_permissions[key]))
         await session.commit()
         await session.refresh(role)
-    logger.info("Custom role created: name=%s scope=%s permissions=%s", name, scope, permission_keys)
+    logger.info(
+        "Custom role created: name=%s scope=%s rank=%s permissions=%s", name, scope, rank, permission_keys
+    )
     return role
 
 
-async def delete_role(role_id: str) -> None:
+async def update_role(actor_id: str, role_id: str, name: str | None = None, rank: int | None = None) -> Role:
+    """Renames and/or re-ranks a role. Requires the actor to be strictly
+    senior to the role's *current* rank, and - if changing it - strictly
+    senior to its *new* rank too (can't promote a role to a rank you don't
+    have authority to reach)."""
+    actor_rank = await get_effective_platform_rank(actor_id)
+    async with async_session_factory() as session:
+        role = await session.get(Role, role_id)
+        if role is None:
+            raise ServiceError("Role not found", status_code=404)
+        _require_senior(actor_rank, role.rank)
+
+        if rank is not None:
+            _require_senior(actor_rank, rank)
+            role.rank = rank
+        if name is not None:
+            existing = await session.execute(select(Role).where(Role.name == name, Role.id != role_id))
+            if existing.scalar_one_or_none() is not None:
+                raise ServiceError(f"A role named {name!r} already exists", status_code=400)
+            role.name = name
+
+        await session.commit()
+        await session.refresh(role)
+    logger.info("Role updated: id=%s name=%s rank=%s", role_id, role.name, role.rank)
+    return role
+
+
+async def delete_role(actor_id: str, role_id: str) -> None:
     """Deletes any role, including built-in seeded ones - full control over
-    roles is intentional here, not just custom ones. Every existing grant of
-    it (UserPlatformRole/WorkspaceMembershipRole/RolePermission rows)
-    cascades via each table's ON DELETE CASCADE foreign key to roles.id -
-    anyone holding it simply loses it, no separate cleanup needed here.
+    roles is intentional here, not just custom ones. Requires the actor's
+    platform rank to be strictly senior to the role's rank - since nobody
+    can hold a rank below 0, a rank-0 role becomes permanently undeletable
+    via the API once assigned, by design (see Role's docstring in
+    db/models.py). Every existing grant of the deleted role
+    (UserPlatformRole/WorkspaceMembershipRole/RolePermission rows) cascades
+    via each table's ON DELETE CASCADE foreign key to roles.id - anyone
+    holding it simply loses it, no separate cleanup needed here.
 
     Deleting a seeded role that services/workspaces.py looks up by name
     (workspace_owner, workspace_member) will make create_workspace()/
     add_member() fail with "Role not seeded" until the app's next restart,
     when seed_rbac_defaults() recreates it - a deliberate consequence of
     full control, not a bug to guard against here."""
+    actor_rank = await get_effective_platform_rank(actor_id)
     async with async_session_factory() as session:
         role = await session.get(Role, role_id)
         if role is None:
             raise ServiceError("Role not found", status_code=404)
+        _require_senior(actor_rank, role.rank)
         role_name = role.name
         await session.delete(role)
         await session.commit()
     logger.info("Role deleted: id=%s name=%s", role_id, role_name)
 
 
-async def set_role_permission(role_id: str, permission_key: str, grant: bool) -> None:
+async def set_role_permission(actor_id: str, role_id: str, permission_key: str, grant: bool) -> None:
     """Adds or removes a single permission from a role - works on seeded
-    roles too (only deleting a seeded role is blocked, not editing what it
-    grants), so e.g. platform_admin's permission set can itself be tuned."""
+    roles too (only rank gates it, not is_system), so e.g. platform_admin's
+    permission set can itself be tuned by anyone senior enough. Granting (not
+    revoking) also requires the permission key to match the role's own scope
+    - see create_role()'s docstring for why."""
+    actor_rank = await get_effective_platform_rank(actor_id)
     async with async_session_factory() as session:
         role = await session.get(Role, role_id)
         if role is None:
             raise ServiceError("Role not found", status_code=404)
+        _require_senior(actor_rank, role.rank)
 
         permission = (
             await session.execute(select(Permission).where(Permission.key == permission_key))
         ).scalar_one_or_none()
         if permission is None:
             raise ServiceError(f"Unknown permission key: {permission_key!r}", status_code=400)
+        if grant and not permission_key.startswith(f"{role.scope}."):
+            raise ServiceError(
+                f"Permission {permission_key!r} doesn't match this role's scope ({role.scope!r})",
+                status_code=400,
+            )
 
         existing = await session.execute(
             select(RolePermission).where(

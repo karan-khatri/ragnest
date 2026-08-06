@@ -11,7 +11,12 @@ from app.core.security import create_access_token, create_refresh_token, decode_
 from app.db.models import User
 from app.schemas.auth import RefreshRequest, RegisterRequest, TokenResponse, UserPublic
 from app.schemas.response import APIResponse
-from app.services.permissions import get_platform_role_names
+from app.services.permissions import (
+    NO_RANK,
+    get_effective_platform_rank,
+    get_platform_permissions,
+    get_platform_role_names,
+)
 from app.services.users import authenticate_user, create_user
 from app.services.workspaces import create_personal_workspace
 
@@ -20,7 +25,16 @@ router = APIRouter(prefix="/auth")
 
 async def _to_user_public(user: User) -> UserPublic:
     roles = await get_platform_role_names(user.id)
-    return UserPublic(id=user.id, email=user.email, roles=roles, created_at=user.created_at)
+    permissions = await get_platform_permissions(user.id)
+    rank = await get_effective_platform_rank(user.id)
+    return UserPublic(
+        id=user.id,
+        email=user.email,
+        roles=roles,
+        permissions=sorted(permissions),
+        platform_rank=None if rank == NO_RANK else rank,
+        created_at=user.created_at,
+    )
 
 
 @router.post("/register", response_model=APIResponse[UserPublic], summary="Register a new user")

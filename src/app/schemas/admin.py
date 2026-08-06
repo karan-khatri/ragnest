@@ -73,6 +73,9 @@ class RoleResponse(BaseModel):
     id: str
     name: str
     scope: str  # "platform" | "workspace"
+    # Lower = more senior, 0 = highest authority. See Role's docstring in
+    # db/models.py for the full hierarchy rule.
+    rank: int
     is_system: bool
     permissions: list[str]
 
@@ -80,7 +83,13 @@ class RoleResponse(BaseModel):
 class CreateRoleRequest(BaseModel):
     name: str
     scope: str  # "platform" | "workspace"
+    rank: int = 100
     permissions: list[str] = []
+
+
+class UpdateRoleRequest(BaseModel):
+    name: str | None = None
+    rank: int | None = None
 
 
 class UpdateRolePermissionRequest(BaseModel):

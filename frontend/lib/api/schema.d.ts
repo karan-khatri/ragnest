@@ -464,11 +464,12 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Delete a custom role (requires platform.roles.manage; built-in roles can't be deleted) */
+        /** Delete a role, including built-in ones (requires platform.roles.manage; you must be strictly senior to the role's rank - a rank-0 role can never be deleted this way) */
         delete: operations["delete_role_endpoint_api_v1_admin_roles__role_id__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** Rename and/or re-rank a role (requires platform.roles.manage; you must be strictly senior to both the role's current and, if changing it, new rank) */
+        patch: operations["patch_role_api_v1_admin_roles__role_id__patch"];
         trace?: never;
     };
     "/api/v1/admin/roles/{role_id}/permissions": {
@@ -924,6 +925,8 @@ export interface components {
             name: string;
             /** Scope */
             scope: string;
+            /** Rank */
+            rank: number;
             /** Is System */
             is_system: boolean;
             /** Permissions */
@@ -936,10 +939,22 @@ export interface components {
             /** Scope */
             scope: string;
             /**
+             * Rank
+             * @default 100
+             */
+            rank: number;
+            /**
              * Permissions
              * @default []
              */
             permissions: string[];
+        };
+        /** UpdateRoleRequest */
+        UpdateRoleRequest: {
+            /** Name */
+            name?: string | null;
+            /** Rank */
+            rank?: number | null;
         };
         /** UpdateRolePermissionRequest */
         UpdateRolePermissionRequest: {
@@ -1144,6 +1159,8 @@ export interface components {
             id: string;
             /** Workspace Id */
             workspace_id: string;
+            /** User Id */
+            user_id: string;
             /** Conversation Id */
             conversation_id?: string | null;
             /** Original Filename */
@@ -1183,6 +1200,10 @@ export interface components {
             email: string;
             /** Roles */
             roles: string[];
+            /** Permissions */
+            permissions: string[];
+            /** Workspace Rank */
+            workspace_rank: number | null;
             /**
              * Created At
              * Format: date-time
@@ -1292,6 +1313,10 @@ export interface components {
             email: string;
             /** Roles */
             roles: string[];
+            /** Permissions */
+            permissions: string[];
+            /** Platform Rank */
+            platform_rank: number | null;
             /**
              * Created At
              * Format: date-time
@@ -2335,6 +2360,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["CreateRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_RoleResponse_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_role_api_v1_admin_roles__role_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRoleRequest"];
             };
         };
         responses: {

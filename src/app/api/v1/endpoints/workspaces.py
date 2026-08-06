@@ -20,8 +20,11 @@ from app.schemas.workspace import (
 from app.services.conversations import delete_conversation, list_conversation_ids_for_workspace
 from app.services.documents import delete_document, list_all_documents_for_workspace
 from app.services.permissions import (
+    NO_RANK,
     WORKSPACE_MANAGE,
     WORKSPACE_MEMBERS_MANAGE,
+    get_effective_workspace_rank,
+    get_workspace_permissions,
     grant_workspace_role,
     revoke_workspace_role,
     user_has_workspace_permission,
@@ -133,15 +136,18 @@ async def list_workspace_members(
         raise ServiceError("Workspace not found", status_code=404)
 
     members = await list_members(workspace_id)
-    return success_response(
-        data=[
+    responses = []
+    for member, membership, roles in members:
+        permissions = await get_workspace_permissions(member.id, workspace_id)
+        rank = await get_effective_workspace_rank(member.id, workspace_id)
+        responses.append(
             MembershipResponse(
-                user_id=member.id, email=member.email, roles=roles, created_at=membership.created_at,
+                user_id=member.id, email=member.email, roles=roles,
+                permissions=sorted(permissions), workspace_rank=None if rank == NO_RANK else rank,
+                created_at=membership.created_at,
             )
-            for member, membership, roles in members
-        ],
-        message="Members retrieved",
-    )
+        )
+    return success_response(data=responses, message="Members retrieved")
 
 
 @router.post(
@@ -158,9 +164,12 @@ async def add_workspace_member(
         raise ServiceError("You don't have permission to manage members in this workspace", status_code=403)
 
     membership = await add_member(workspace_id, payload.email)
+    permissions = await get_workspace_permissions(membership.user_id, workspace_id)
+    rank = await get_effective_workspace_rank(membership.user_id, workspace_id)
     return success_response(
         data=MembershipResponse(
             user_id=membership.user_id, email=payload.email, roles=["workspace_member"],
+            permissions=sorted(permissions), workspace_rank=None if rank == NO_RANK else rank,
             created_at=membership.created_at,
         ),
         message="Member added",

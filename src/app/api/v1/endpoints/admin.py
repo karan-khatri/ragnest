@@ -16,6 +16,7 @@ from app.schemas.admin import (
     RoleResponse,
     UpdateRagSettingsRequest,
     UpdateRolePermissionRequest,
+    UpdateRoleRequest,
     UpdateUserRequest,
     UpdateUserRoleRequest,
 )
@@ -34,6 +35,7 @@ from app.services.permissions import (
     list_role_change_audit,
     revoke_platform_role,
     set_role_permission,
+    update_role,
 )
 from app.services.rag_settings import get_settings_row, update_runtime_settings
 from app.services.users import list_all_users, update_user
@@ -204,8 +206,8 @@ async def list_roles(
     return success_response(
         data=[
             RoleResponse(
-                id=role.id, name=role.name, scope=role.scope, is_system=role.is_system,
-                permissions=permission_keys,
+                id=role.id, name=role.name, scope=role.scope, rank=role.rank,
+                is_system=role.is_system, permissions=permission_keys,
             )
             for role, permission_keys in roles
         ],
@@ -216,44 +218,78 @@ async def list_roles(
 @router.post(
     "/roles",
     response_model=APIResponse[RoleResponse],
-    summary="Create a custom role with a chosen set of permissions (requires platform.roles.manage)",
+    summary=(
+        "Create a custom role with a chosen set of permissions and rank (requires "
+        "platform.roles.manage; the new role's rank must be strictly more junior than yours)"
+    ),
 )
 async def create_new_role(
     payload: CreateRoleRequest,
-    _: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
+    admin: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
 ) -> APIResponse[RoleResponse]:
-    role = await create_role(payload.name, payload.scope, payload.permissions)
+    role = await create_role(admin.id, payload.name, payload.scope, payload.permissions, payload.rank)
     return success_response(
         data=RoleResponse(
-            id=role.id, name=role.name, scope=role.scope, is_system=role.is_system,
-            permissions=payload.permissions,
+            id=role.id, name=role.name, scope=role.scope, rank=role.rank,
+            is_system=role.is_system, permissions=payload.permissions,
         ),
         message="Role created",
+    )
+
+
+@router.patch(
+    "/roles/{role_id}",
+    response_model=APIResponse[RoleResponse],
+    summary=(
+        "Rename and/or re-rank a role (requires platform.roles.manage; you must be strictly "
+        "senior to both the role's current and, if changing it, new rank)"
+    ),
+)
+async def patch_role(
+    role_id: str,
+    payload: UpdateRoleRequest,
+    admin: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
+) -> APIResponse[RoleResponse]:
+    role = await update_role(admin.id, role_id, name=payload.name, rank=payload.rank)
+    roles = await list_all_roles()
+    permission_keys = next((perms for r, perms in roles if r.id == role.id), [])
+    return success_response(
+        data=RoleResponse(
+            id=role.id, name=role.name, scope=role.scope, rank=role.rank,
+            is_system=role.is_system, permissions=permission_keys,
+        ),
+        message="Role updated",
     )
 
 
 @router.delete(
     "/roles/{role_id}",
     response_model=APIResponse[None],
-    summary="Delete a role, including built-in ones (requires platform.roles.manage)",
+    summary=(
+        "Delete a role, including built-in ones (requires platform.roles.manage; you must be "
+        "strictly senior to the role's rank - a rank-0 role can never be deleted this way)"
+    ),
 )
 async def delete_role_endpoint(
     role_id: str,
-    _: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
+    admin: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
 ) -> APIResponse[None]:
-    await delete_role(role_id)
+    await delete_role(admin.id, role_id)
     return success_response(data=None, message="Role deleted")
 
 
 @router.patch(
     "/roles/{role_id}/permissions",
     response_model=APIResponse[None],
-    summary="Add or remove a permission from a role (requires platform.roles.manage)",
+    summary=(
+        "Add or remove a permission from a role (requires platform.roles.manage and being "
+        "strictly senior to the role's rank)"
+    ),
 )
 async def patch_role_permission(
     role_id: str,
     payload: UpdateRolePermissionRequest,
-    _: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
+    admin: User = Depends(require_platform_permission(PLATFORM_ROLES_MANAGE)),
 ) -> APIResponse[None]:
-    await set_role_permission(role_id, payload.permission, payload.grant)
+    await set_role_permission(admin.id, role_id, payload.permission, payload.grant)
     return success_response(data=None, message="Role permissions updated")

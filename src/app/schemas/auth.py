@@ -16,6 +16,14 @@ class UserPublic(BaseModel):
     id: str
     email: str
     roles: list[str]
+    # Resolved platform permissions this user's roles currently grant - the
+    # frontend must gate UI on these, not on role names (role names aren't
+    # stable: any role, including seeded ones, can be renamed or deleted).
+    permissions: list[str]
+    # Lowest (most senior) rank among this user's platform role grants; null
+    # if they hold none. Lets the frontend compare "can I manage this role"
+    # without a second request. See Role's docstring in db/models.py.
+    platform_rank: int | None
     created_at: datetime
 
 

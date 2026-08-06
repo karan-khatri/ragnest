@@ -6,6 +6,11 @@ export interface AuthUser {
   id: string
   email: string
   roles: string[]
+  // Resolved platform permissions and rank (lower = more senior, null = no
+  // platform role) - the UI must gate on these, not on role names, since
+  // any role (including seeded ones) can be renamed, re-ranked, or deleted.
+  permissions: string[]
+  platform_rank: number | null
   created_at: string
 }
 

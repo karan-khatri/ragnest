@@ -27,6 +27,13 @@ class MembershipResponse(BaseModel):
     user_id: str
     email: str
     roles: list[str]
+    # Resolved workspace permissions and rank this member's roles grant
+    # *within this workspace* - lets the frontend answer "what can I do
+    # here" (find my own row) and "can I manage this member's roles"
+    # (compare workspace_rank) without extra requests. null rank = holds no
+    # role in this workspace. See Role's docstring in db/models.py.
+    permissions: list[str]
+    workspace_rank: int | None
     created_at: datetime
 
 

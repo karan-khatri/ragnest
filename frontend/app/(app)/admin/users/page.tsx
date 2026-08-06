@@ -23,7 +23,7 @@ export default function AdminUsersPage() {
   const updateUser = useUpdateUser()
   const updateUserRole = useUpdateUserRole()
 
-  if (currentUser && !currentUser.roles.includes("platform_admin")) {
+  if (currentUser && !currentUser.permissions.includes("platform.users.manage")) {
     return (
       <div className="mx-auto w-full max-w-2xl px-6 py-8">
         <p className="text-sm text-muted-foreground">
@@ -34,6 +34,7 @@ export default function AdminUsersPage() {
   }
 
   const platformRoles = allRoles?.filter((role) => role.scope === "platform") ?? []
+  const myRank = currentUser?.platform_rank ?? null
 
   function toggleRole(userId: string, roleName: string, currentlyGranted: boolean) {
     updateUserRole.mutate(
@@ -86,6 +87,7 @@ export default function AdminUsersPage() {
                   user={user}
                   isSelf={user.id === currentUser?.id}
                   platformRoles={platformRoles}
+                  myRank={myRank}
                   rolesLoading={rolesLoading}
                   onToggleRole={toggleRole}
                   onToggleActive={toggleActive}
@@ -105,6 +107,7 @@ function UserRow({
   user,
   isSelf,
   platformRoles,
+  myRank,
   rolesLoading,
   onToggleRole,
   onToggleActive,
@@ -113,13 +116,22 @@ function UserRow({
 }: {
   readonly user: AdminUser
   readonly isSelf: boolean
-  readonly platformRoles: { name: string; description?: string }[]
+  readonly platformRoles: { name: string; rank: number }[]
+  readonly myRank: number | null
   readonly rolesLoading: boolean
   readonly onToggleRole: (userId: string, roleName: string, currentlyGranted: boolean) => void
   readonly onToggleActive: (userId: string, currentlyActive: boolean) => void
   readonly roleMutationPending: boolean
   readonly activeMutationPending: boolean
 }) {
+  const rankByName = new Map(platformRoles.map((r) => [r.name, r.rank]))
+  // The most senior (lowest-rank) of this user's roles - highlighted, since
+  // rank (not a hardcoded role name) is what determines standing now.
+  const mostSeniorRank = Math.min(
+    ...user.roles.map((name) => rankByName.get(name) ?? Number.POSITIVE_INFINITY),
+    Number.POSITIVE_INFINITY,
+  )
+
   return (
     <tr className="border-b border-border/60 last:border-0">
       <td className="px-4 py-3 text-foreground">{user.email}</td>
@@ -127,7 +139,10 @@ function UserRow({
         {user.roles.length > 0 ? (
           <div className="flex flex-wrap gap-1">
             {user.roles.map((role) => (
-              <Badge key={role} variant={role === "platform_admin" ? "info" : "secondary"}>
+              <Badge
+                key={role}
+                variant={rankByName.get(role) === mostSeniorRank ? "info" : "secondary"}
+              >
                 {role}
               </Badge>
             ))}
@@ -154,21 +169,25 @@ function UserRow({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-64">
-              <DropdownMenuLabel>Platform roles</DropdownMenuLabel>
+              <DropdownMenuLabel>
+                Platform roles {myRank !== null ? <span className="text-muted-foreground/70">(your rank: {myRank})</span> : null}
+              </DropdownMenuLabel>
               {platformRoles.length === 0 ? (
                 <p className="px-2 py-1.5 text-xs text-muted-foreground">No platform roles defined.</p>
               ) : (
                 platformRoles.map((role) => {
                   const granted = user.roles.includes(role.name)
+                  const tooSenior = myRank === null || role.rank <= myRank
                   return (
                     <DropdownMenuCheckboxItem
                       key={role.name}
                       checked={granted}
-                      disabled={roleMutationPending}
+                      disabled={roleMutationPending || tooSenior}
+                      title={tooSenior ? "You can't manage a role at or above your own rank" : undefined}
                       onSelect={(event) => event.preventDefault()}
                       onCheckedChange={() => onToggleRole(user.id, role.name, granted)}
                     >
-                      {role.name}
+                      {role.name} <span className="text-muted-foreground/70">(rank {role.rank})</span>
                     </DropdownMenuCheckboxItem>
                   )
                 })

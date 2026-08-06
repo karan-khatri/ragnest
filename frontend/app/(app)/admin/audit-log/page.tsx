@@ -9,7 +9,7 @@ export default function AuditLogPage() {
   const currentUser = useAuthStore((state) => state.user)
   const { data: entries, isLoading, error } = useAuditLog()
 
-  if (currentUser && !currentUser.roles.includes("platform_admin")) {
+  if (currentUser && !currentUser.permissions.includes("platform.users.manage")) {
     return (
       <div className="mx-auto w-full max-w-2xl px-6 py-8">
         <p className="text-sm text-muted-foreground">

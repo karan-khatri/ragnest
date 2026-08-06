@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.permissions import bootstrap_grant_platform_role
 
 pytestmark = pytest.mark.usefixtures("test_db")
 
@@ -173,7 +174,13 @@ def test_owner_can_add_and_remove_members_but_a_member_cannot() -> None:
     assert owner_user_id != teammate_user_id
 
 
-def test_owner_can_promote_a_member_to_co_owner() -> None:
+async def test_owner_cannot_grant_workspace_owner_to_a_member_but_can_grant_a_custom_role() -> None:
+    # workspace_owner is rank 0 - under the strict rank rule, even the
+    # current owner can't grant it to anyone else via the API ("a role at
+    # your own rank"); bootstrap_grant_workspace_role() is the sanctioned
+    # out-of-band escape hatch for that (see docs/DECISIONS.md). A custom
+    # role ranked below the owner (the default for admin-created roles)
+    # works normally through the same endpoint.
     client = TestClient(app)
     owner_token = _register_and_login(client, "promote-owner@example.com")
     _register_and_login(client, "promote-teammate@example.com")
@@ -199,9 +206,28 @@ def test_owner_can_promote_a_member_to_co_owner() -> None:
     )
     assert forbidden.status_code == 403
 
-    promote_response = client.patch(
+    denied_response = client.patch(
         f"/api/v1/workspaces/{workspace_id}/members/{teammate_id}/role",
         json={"role": "workspace_owner", "grant": True},
+        headers=owner_headers,
+    )
+    assert denied_response.status_code == 403
+
+    # The owner is also given platform.roles.manage to create a custom
+    # workspace-scoped role (any rank > 0 works with a normal grant). JWTs
+    # don't encode roles - permissions are looked up fresh per request, so
+    # the existing token picks this up without re-logging in.
+    owner_id = client.get("/api/v1/auth/me", headers=owner_headers).json()["data"]["id"]
+    await bootstrap_grant_platform_role(owner_id, "platform_admin")
+    client.post(
+        "/api/v1/admin/roles",
+        json={"name": "co_manager", "scope": "workspace", "rank": 50, "permissions": []},
+        headers=owner_headers,
+    )
+
+    promote_response = client.patch(
+        f"/api/v1/workspaces/{workspace_id}/members/{teammate_id}/role",
+        json={"role": "co_manager", "grant": True},
         headers=owner_headers,
     )
     assert promote_response.status_code == 200
@@ -210,7 +236,7 @@ def test_owner_can_promote_a_member_to_co_owner() -> None:
         f"/api/v1/workspaces/{workspace_id}/members", headers=owner_headers
     ).json()["data"]
     teammate_roles = next(m["roles"] for m in members if m["user_id"] == teammate_id)
-    assert "workspace_owner" in teammate_roles
+    assert "co_manager" in teammate_roles
 
 
 def test_non_member_gets_404_not_403_for_a_workspaces_members() -> None:

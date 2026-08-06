@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services.permissions import grant_platform_role
+from app.services.permissions import bootstrap_grant_platform_role
 from app.services.rag_settings import load_runtime_settings
 from app.services.users import get_user_by_email
 
@@ -20,9 +20,15 @@ def _register_and_login(client: TestClient, email: str, password: str = "superse
 
 
 async def _promote_to_admin(email: str) -> None:
+    # bootstrap_grant_platform_role(), not grant_platform_role(): under the
+    # strict rank rule nobody - not even an existing platform_admin - can
+    # ever grant the rank-0 platform_admin role to anyone via the normal
+    # actor-gated path (it's "a role at your own rank"). This mirrors how a
+    # real deployment's first (or an additional) admin gets created - a
+    # direct out-of-band action, not a self-service API call.
     user = await get_user_by_email(email)
     assert user is not None
-    await grant_platform_role(user.id, user.id, "platform_admin")
+    await bootstrap_grant_platform_role(user.id, "platform_admin")
 
 
 async def test_normal_user_cannot_access_admin_endpoints() -> None:
@@ -56,7 +62,12 @@ async def test_admin_can_list_and_update_users() -> None:
     assert patch_response.json()["data"]["is_active"] is False
 
 
-async def test_admin_can_grant_and_revoke_platform_roles_and_it_is_audited() -> None:
+async def test_admin_cannot_grant_platform_admin_to_another_user() -> None:
+    # Confirmed, deliberate consequence of the strict rank rule: platform_admin
+    # is rank 0, and no actor - not even an existing platform_admin - can
+    # ever grant a role at or above their own rank to anyone, including a
+    # second admin account. bootstrap_grant_platform_role() (not reachable
+    # via any endpoint) is the sanctioned way to do that. See docs/DECISIONS.md.
     client = TestClient(app)
     admin_token = _register_and_login(client, "role-admin@example.com")
     _register_and_login(client, "future-admin@example.com")
@@ -74,16 +85,44 @@ async def test_admin_can_grant_and_revoke_platform_roles_and_it_is_audited() -> 
         json={"role": "platform_admin", "grant": True},
         headers=headers,
     )
+    assert grant_response.status_code == 403
+
+
+async def test_admin_can_grant_and_revoke_a_custom_platform_role_and_it_is_audited() -> None:
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "role-admin-2@example.com")
+    _register_and_login(client, "future-support@example.com")
+    await _promote_to_admin("role-admin-2@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    create_role_response = client.post(
+        "/api/v1/admin/roles",
+        json={"name": "support", "scope": "platform", "rank": 50, "permissions": []},
+        headers=headers,
+    )
+    assert create_role_response.status_code == 200
+
+    target_id = next(
+        u["id"]
+        for u in client.get("/api/v1/admin/users", headers=headers).json()["data"]
+        if u["email"] == "future-support@example.com"
+    )
+
+    grant_response = client.patch(
+        f"/api/v1/admin/users/{target_id}/role",
+        json={"role": "support", "grant": True},
+        headers=headers,
+    )
     assert grant_response.status_code == 200
-    assert "platform_admin" in grant_response.json()["data"]["roles"]
+    assert "support" in grant_response.json()["data"]["roles"]
 
     revoke_response = client.patch(
         f"/api/v1/admin/users/{target_id}/role",
-        json={"role": "platform_admin", "grant": False},
+        json={"role": "support", "grant": False},
         headers=headers,
     )
     assert revoke_response.status_code == 200
-    assert "platform_admin" not in revoke_response.json()["data"]["roles"]
+    assert "support" not in revoke_response.json()["data"]["roles"]
 
     audit_response = client.get("/api/v1/admin/audit-log", headers=headers)
     assert audit_response.status_code == 200

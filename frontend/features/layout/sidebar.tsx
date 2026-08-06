@@ -99,13 +99,20 @@ export function Sidebar() {
         <ul className="flex flex-col gap-0.5">
           {[
             ...navItems,
-            ...(user?.roles.includes("platform_admin")
-              ? [
-                  { label: "Admin", href: "/admin/users", icon: Shield },
-                  { label: "Roles", href: "/admin/roles", icon: KeyRound },
-                  { label: "RAG Settings", href: "/admin/rag-settings", icon: Settings },
-                  { label: "Audit Log", href: "/admin/audit-log", icon: ListOrdered },
-                ]
+            // Gated on the exact permission each page enforces server-side
+            // - not a hardcoded role name, which isn't stable (any role,
+            // including seeded ones, can be renamed/re-ranked/deleted).
+            ...(user?.permissions.includes("platform.users.manage")
+              ? [{ label: "Admin", href: "/admin/users", icon: Shield }]
+              : []),
+            ...(user?.permissions.includes("platform.roles.manage")
+              ? [{ label: "Roles", href: "/admin/roles", icon: KeyRound }]
+              : []),
+            ...(user?.permissions.includes("platform.rag_settings.manage")
+              ? [{ label: "RAG Settings", href: "/admin/rag-settings", icon: Settings }]
+              : []),
+            ...(user?.permissions.includes("platform.users.manage")
+              ? [{ label: "Audit Log", href: "/admin/audit-log", icon: ListOrdered }]
               : []),
           ].map((item) => {
             const Icon = item.icon

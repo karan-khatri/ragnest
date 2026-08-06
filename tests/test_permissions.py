@@ -1,14 +1,23 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import delete, select
 
 from app.core.exceptions import ServiceError
+from app.db.models import Permission as PermissionModel
+from app.db.models import Role as RoleModel
+from app.db.models import RolePermission as RolePermissionModel
+from app.services import permissions as permissions_module
 from app.services.permissions import (
+    NO_RANK,
     PLATFORM_ROLES_MANAGE,
     PLATFORM_USERS_MANAGE,
     WORKSPACE_MANAGE,
+    bootstrap_grant_platform_role,
     create_role,
     delete_role,
+    get_effective_platform_rank,
+    get_effective_workspace_rank,
     get_platform_permissions,
     get_platform_role_names,
     get_workspace_permissions,
@@ -24,9 +33,19 @@ from app.services.permissions import (
     user_has_platform_permission,
 )
 from app.services.users import create_user
-from app.services.workspaces import create_workspace, get_membership
+from app.services.workspaces import add_member, create_workspace, get_membership
 
 pytestmark = pytest.mark.usefixtures("test_db")
+
+
+async def _make_admin(email: str) -> str:
+    """bootstrap_grant_platform_role() is the sanctioned out-of-band way to
+    create a rank-0 admin for test setup - grant_platform_role() itself can
+    never grant platform_admin to anyone, self included, since nobody starts
+    with a rank below 0. See docs/DECISIONS.md."""
+    user = await create_user(email, "supersecret1")
+    await bootstrap_grant_platform_role(user.id, "platform_admin")
+    return user.id
 
 
 async def test_seed_rbac_defaults_is_idempotent() -> None:
@@ -40,10 +59,25 @@ async def test_seed_rbac_defaults_reattaches_a_permission_missing_from_an_existi
     # Simulates a role that already existed before platform.roles.manage was
     # added to _PLATFORM_ADMIN_PERMISSIONS in code - re-seeding must notice
     # the gap and attach it, not silently skip because the role row exists.
+    # Removed directly at the DB level (not via set_role_permission(), which
+    # is actor-gated and can never touch a rank-0 role like platform_admin).
     roles = await list_all_roles()
     admin_role_id = next(role.id for role, _ in roles if role.name == "platform_admin")
 
-    await set_role_permission(admin_role_id, PLATFORM_ROLES_MANAGE, grant=False)
+    async with permissions_module.async_session_factory() as session:
+        permission_id = (
+            await session.execute(
+                select(PermissionModel.id).where(PermissionModel.key == PLATFORM_ROLES_MANAGE)
+            )
+        ).scalar_one()
+        await session.execute(
+            delete(RolePermissionModel).where(
+                RolePermissionModel.role_id == admin_role_id,
+                RolePermissionModel.permission_id == permission_id,
+            )
+        )
+        await session.commit()
+
     roles = await list_all_roles()
     assert PLATFORM_ROLES_MANAGE not in next(perms for role, perms in roles if role.id == admin_role_id)
 
@@ -53,42 +87,22 @@ async def test_seed_rbac_defaults_reattaches_a_permission_missing_from_an_existi
     assert PLATFORM_ROLES_MANAGE in next(perms for role, perms in roles if role.id == admin_role_id)
 
 
-async def test_list_all_permissions_includes_the_seeded_set() -> None:
-    permissions = await list_all_permissions()
-    assert PLATFORM_ROLES_MANAGE in {p.key for p in permissions}
-
-
-async def test_create_custom_role_rejects_unknown_permission_keys() -> None:
-    with pytest.raises(ServiceError):
-        await create_role("bad-role", "workspace", ["not.a.real.permission"])
-
-
-async def test_create_custom_role_rejects_a_duplicate_name() -> None:
-    await create_role("duplicate-name", "workspace", [])
-    with pytest.raises(ServiceError):
-        await create_role("duplicate-name", "platform", [])
-
-
-async def test_delete_role_allows_deleting_a_seeded_role() -> None:
-    # Full control over roles is intentional, including built-in ones - see
-    # docs/DECISIONS.md for the deliberate consequence this has on
-    # create_workspace()/add_member() until the app next restarts.
-    roles = await list_all_roles()
-    seeded_role = next(role for role, _ in roles if role.name == "workspace_owner")
-
-    await delete_role(seeded_role.id)
-
-    remaining_names = {role.name for role, _ in await list_all_roles()}
-    assert "workspace_owner" not in remaining_names
-
-
-async def test_deleting_workspace_owner_breaks_workspace_creation_until_reseeded() -> None:
-    roles = await list_all_roles()
-    seeded_role = next(role for role, _ in roles if role.name == "workspace_owner")
-    await delete_role(seeded_role.id)
+async def test_seed_rbac_defaults_recreates_a_directly_deleted_seeded_role() -> None:
+    # Once ranked, no actor - not even platform_admin - can ever delete a
+    # rank-0 role via delete_role(); simulating a direct DB deletion (the
+    # only way this can still happen, e.g. before ranks existed) confirms
+    # the self-heal recovery path still works.
+    async with permissions_module.async_session_factory() as session:
+        role = (
+            await session.execute(select(RoleModel).where(RoleModel.name == "workspace_owner"))
+        ).scalar_one()
+        await session.delete(role)
+        await session.commit()
 
     with pytest.raises(ServiceError):
-        await create_workspace("Should fail", (await create_user("no-owner-role@example.com", "supersecret1")).id)
+        await create_workspace(
+            "Should fail", (await create_user("no-owner-role@example.com", "supersecret1")).id
+        )
 
     await seed_rbac_defaults()
 
@@ -98,16 +112,106 @@ async def test_deleting_workspace_owner_breaks_workspace_creation_until_reseeded
     assert workspace.id is not None
 
 
-async def test_set_role_permission_grants_and_revokes() -> None:
-    role = await create_role("toggle-target", "workspace", [])
+async def test_list_all_permissions_includes_the_seeded_set() -> None:
+    permissions = await list_all_permissions()
+    assert PLATFORM_ROLES_MANAGE in {p.key for p in permissions}
 
-    await set_role_permission(role.id, WORKSPACE_MANAGE, grant=True)
+
+async def test_create_custom_role_rejects_unknown_permission_keys() -> None:
+    admin_id = await _make_admin("role-creator-1@example.com")
+    with pytest.raises(ServiceError):
+        await create_role(admin_id, "bad-role", "workspace", ["not.a.real.permission"], 100)
+
+
+async def test_create_custom_role_rejects_a_duplicate_name() -> None:
+    admin_id = await _make_admin("role-creator-2@example.com")
+    await create_role(admin_id, "duplicate-name", "workspace", [], 100)
+    with pytest.raises(ServiceError):
+        await create_role(admin_id, "duplicate-name", "platform", [], 100)
+
+
+async def test_create_role_rejects_a_permission_key_that_doesnt_match_its_scope() -> None:
+    # The exact bug that made a hand-made "super_admin" role non-functional:
+    # a workspace-scope role holding platform.* keys never actually grants
+    # platform access (get_platform_permissions() never looks at it).
+    admin_id = await _make_admin("role-creator-3@example.com")
+    with pytest.raises(ServiceError):
+        await create_role(admin_id, "broken-role", "workspace", [PLATFORM_USERS_MANAGE], 100)
+
+
+async def test_create_role_rejects_a_rank_at_or_above_the_actors_own() -> None:
+    admin_id = await _make_admin("role-creator-4@example.com")  # rank 0
+    with pytest.raises(ServiceError):
+        await create_role(admin_id, "peer-admin", "platform", [], 0)
+    with pytest.raises(ServiceError):
+        await create_role(admin_id, "impossible-senior", "platform", [], -1)
+
+    role = await create_role(admin_id, "junior-role", "platform", [], 1)
+    assert role.rank == 1
+
+
+async def test_no_actor_can_delete_a_rank_zero_role_even_platform_admin() -> None:
+    admin_id = await _make_admin("role-deleter-rank0@example.com")
+    roles = await list_all_roles()
+    workspace_owner_id = next(role.id for role, _ in roles if role.name == "workspace_owner")
+    platform_admin_id = next(role.id for role, _ in roles if role.name == "platform_admin")
+
+    with pytest.raises(ServiceError):
+        await delete_role(admin_id, workspace_owner_id)
+    with pytest.raises(ServiceError):
+        # Not even a rank-0 admin can delete its own (rank-0) role.
+        await delete_role(admin_id, platform_admin_id)
+
+
+async def test_admin_can_delete_a_junior_role() -> None:
+    admin_id = await _make_admin("role-deleter-junior@example.com")
+    roles = await list_all_roles()
+    member_role_id = next(role.id for role, _ in roles if role.name == "workspace_member")
+
+    await delete_role(admin_id, member_role_id)
+
+    remaining_names = {role.name for role, _ in await list_all_roles()}
+    assert "workspace_member" not in remaining_names
+
+
+async def test_junior_role_cannot_manage_a_role_senior_to_it() -> None:
+    admin_id = await _make_admin("hierarchy-admin@example.com")
+    senior_role = await create_role(admin_id, "senior_role", "platform", [], 10)
+    manager = await create_user("manager@example.com", "supersecret1")
+    await grant_platform_role(admin_id, manager.id, "senior_role")
+    # manager now has rank 10 - too senior to touch nothing, but let's give
+    # them a second, more junior identity to test against a role at rank 20.
+    junior_role = await create_role(admin_id, "junior_role", "platform", [], 20)
+
+    with pytest.raises(ServiceError):
+        # manager (rank 10) can't touch senior_role (rank 10, its own rank).
+        await delete_role(manager.id, senior_role.id)
+
+    # manager (rank 10) CAN manage a strictly more junior role (rank 20).
+    await delete_role(manager.id, junior_role.id)
+    remaining_names = {role.name for role, _ in await list_all_roles()}
+    assert "junior_role" not in remaining_names
+
+
+async def test_set_role_permission_grants_and_revokes() -> None:
+    admin_id = await _make_admin("permission-toggler@example.com")
+    role = await create_role(admin_id, "toggle-target", "workspace", [], 100)
+
+    await set_role_permission(admin_id, role.id, WORKSPACE_MANAGE, grant=True)
     roles = await list_all_roles()
     assert WORKSPACE_MANAGE in next(perms for r, perms in roles if r.id == role.id)
 
-    await set_role_permission(role.id, WORKSPACE_MANAGE, grant=False)
+    await set_role_permission(admin_id, role.id, WORKSPACE_MANAGE, grant=False)
     roles = await list_all_roles()
     assert WORKSPACE_MANAGE not in next(perms for r, perms in roles if r.id == role.id)
+
+
+async def test_set_role_permission_rejects_a_scope_mismatched_grant() -> None:
+    admin_id = await _make_admin("permission-scope-guard@example.com")
+    role = await create_role(admin_id, "workspace-scoped", "workspace", [], 100)
+
+    with pytest.raises(ServiceError):
+        await set_role_permission(admin_id, role.id, PLATFORM_USERS_MANAGE, grant=True)
 
 
 async def test_new_user_has_no_platform_permissions_by_default() -> None:
@@ -116,23 +220,57 @@ async def test_new_user_has_no_platform_permissions_by_default() -> None:
     assert await user_has_platform_permission(user.id, PLATFORM_USERS_MANAGE) is False
 
 
-async def test_grant_and_revoke_platform_role() -> None:
-    user = await create_user("promotable@example.com", "supersecret1")
+async def test_get_effective_platform_rank_is_no_rank_sentinel_for_a_roleless_user() -> None:
+    user = await create_user("rankless@example.com", "supersecret1")
+    assert await get_effective_platform_rank(user.id) == NO_RANK
 
-    await grant_platform_role(user.id, user.id, "platform_admin")
-    assert PLATFORM_USERS_MANAGE in await get_platform_permissions(user.id)
-    assert "platform_admin" in await get_platform_role_names(user.id)
 
-    await revoke_platform_role(user.id, user.id, "platform_admin")
-    assert PLATFORM_USERS_MANAGE not in await get_platform_permissions(user.id)
-    assert "platform_admin" not in await get_platform_role_names(user.id)
+async def test_get_effective_platform_rank_is_the_most_senior_of_multiple_roles() -> None:
+    admin_id = await _make_admin("rank-mixer@example.com")
+    await create_role(admin_id, "mid-rank", "platform", [], 50)
+    await create_role(admin_id, "low-rank", "platform", [], 90)
+
+    user = await create_user("multi-role-user@example.com", "supersecret1")
+    await grant_platform_role(admin_id, user.id, "low-rank")
+    assert await get_effective_platform_rank(user.id) == 90
+
+    await grant_platform_role(admin_id, user.id, "mid-rank")
+    assert await get_effective_platform_rank(user.id) == 50
+
+
+async def test_grant_and_revoke_a_custom_platform_role() -> None:
+    admin_id = await _make_admin("custom-role-granter@example.com")
+    await create_role(admin_id, "support", "platform", [PLATFORM_USERS_MANAGE], 50)
+    target = await create_user("promotable@example.com", "supersecret1")
+
+    await grant_platform_role(admin_id, target.id, "support")
+    assert PLATFORM_USERS_MANAGE in await get_platform_permissions(target.id)
+    assert "support" in await get_platform_role_names(target.id)
+
+    await revoke_platform_role(admin_id, target.id, "support")
+    assert PLATFORM_USERS_MANAGE not in await get_platform_permissions(target.id)
+    assert "support" not in await get_platform_role_names(target.id)
+
+
+async def test_platform_admin_cannot_grant_platform_admin_to_another_user() -> None:
+    # Confirmed, deliberate consequence of the strict rank rule: rank 0 is
+    # off-limits even to its own holders, so a second admin can only ever be
+    # created via bootstrap_grant_platform_role() (see docs/DECISIONS.md).
+    admin_id = await _make_admin("solo-admin@example.com")
+    other_user = await create_user("would-be-second-admin@example.com", "supersecret1")
+
+    with pytest.raises(ServiceError):
+        await grant_platform_role(admin_id, other_user.id, "platform_admin")
 
 
 async def test_granting_the_same_role_twice_is_a_no_op() -> None:
-    user = await create_user("double-grant@example.com", "supersecret1")
-    await grant_platform_role(user.id, user.id, "platform_admin")
-    await grant_platform_role(user.id, user.id, "platform_admin")
-    assert await get_platform_role_names(user.id) == ["platform_admin"]
+    admin_id = await _make_admin("double-grant-admin@example.com")
+    await create_role(admin_id, "double-grant-role", "platform", [], 50)
+    target = await create_user("double-grant-target@example.com", "supersecret1")
+
+    await grant_platform_role(admin_id, target.id, "double-grant-role")
+    await grant_platform_role(admin_id, target.id, "double-grant-role")
+    assert await get_platform_role_names(target.id) == ["double-grant-role"]
 
 
 async def test_workspace_owner_has_workspace_manage_permission_workspace_member_does_not() -> None:
@@ -142,25 +280,50 @@ async def test_workspace_owner_has_workspace_manage_permission_workspace_member_
     assert WORKSPACE_MANAGE in await get_workspace_permissions(owner.id, workspace.id)
 
 
-async def test_grant_and_revoke_workspace_role() -> None:
+async def test_get_effective_workspace_rank_is_no_rank_sentinel_outside_the_workspace() -> None:
+    owner = await create_user("ws-owner-rankless@example.com", "supersecret1")
+    workspace = await create_workspace("Rank Test Workspace", owner.id)
+    outsider = await create_user("ws-outsider@example.com", "supersecret1")
+
+    assert await get_effective_workspace_rank(owner.id, workspace.id) == 0
+    assert await get_effective_workspace_rank(outsider.id, workspace.id) == NO_RANK
+
+
+async def test_grant_and_revoke_a_custom_workspace_role() -> None:
+    admin_id = await _make_admin("workspace-role-definer@example.com")
     owner = await create_user("ws-owner-2@example.com", "supersecret1")
     workspace = await create_workspace("Test Workspace 2", owner.id)
-    membership = await get_membership(workspace.id, owner.id)
-    assert membership is not None
+    await create_role(admin_id, "workspace_manager", "workspace", [WORKSPACE_MANAGE], 50)
 
-    await revoke_workspace_role(owner.id, membership.id, owner.id, workspace.id, "workspace_owner")
-    assert WORKSPACE_MANAGE not in await get_workspace_permissions(owner.id, workspace.id)
+    member = await create_user("ws-member-2@example.com", "supersecret1")
+    membership = await add_member(workspace.id, "ws-member-2@example.com")
 
-    await grant_workspace_role(owner.id, membership.id, owner.id, workspace.id, "workspace_owner")
-    assert WORKSPACE_MANAGE in await get_workspace_permissions(owner.id, workspace.id)
+    await grant_workspace_role(owner.id, membership.id, member.id, workspace.id, "workspace_manager")
+    assert WORKSPACE_MANAGE in await get_workspace_permissions(member.id, workspace.id)
+
+    await revoke_workspace_role(owner.id, membership.id, member.id, workspace.id, "workspace_manager")
+    assert WORKSPACE_MANAGE not in await get_workspace_permissions(member.id, workspace.id)
+
+
+async def test_workspace_owner_cannot_grant_workspace_owner_to_another_member() -> None:
+    owner = await create_user("ws-owner-3@example.com", "supersecret1")
+    workspace = await create_workspace("Test Workspace 3", owner.id)
+    member = await create_user("ws-member-3@example.com", "supersecret1")
+    membership = await add_member(workspace.id, "ws-member-3@example.com")
+
+    with pytest.raises(ServiceError):
+        await grant_workspace_role(owner.id, membership.id, member.id, workspace.id, "workspace_owner")
 
 
 async def test_role_changes_are_recorded_in_the_audit_log() -> None:
-    user = await create_user("audited@example.com", "supersecret1")
-    await grant_platform_role(user.id, user.id, "platform_admin")
+    admin_id = await _make_admin("audit-admin@example.com")
+    await create_role(admin_id, "audited-role", "platform", [], 50)
+    target = await create_user("audited-target@example.com", "supersecret1")
+
+    await grant_platform_role(admin_id, target.id, "audited-role")
 
     entries = await list_role_change_audit()
-    matching = [e for e in entries if e.target_user_id == user.id and e.role_name == "platform_admin"]
+    matching = [e for e in entries if e.target_user_id == target.id and e.role_name == "audited-role"]
     assert len(matching) == 1
     assert matching[0].action == "granted"
-    assert matching[0].actor_id == user.id
+    assert matching[0].actor_id == admin_id

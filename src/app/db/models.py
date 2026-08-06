@@ -181,10 +181,35 @@ class Permission(Base):
 
 
 class Role(Base):
-    """A named bundle of permissions, scoped to either the whole platform
-    ("platform_admin") or a single workspace ("workspace_owner",
-    "workspace_member"). Seeded roles (is_system=True) aren't deletable via
-    the API - see services/permissions.py's seed_rbac_defaults()."""
+    """A named bundle of permissions.
+
+    scope ("platform" | "workspace") determines *where* this role's
+    permissions apply and which grant table attaches it to a user:
+    platform-scope roles (e.g. "platform_admin") are granted platform-wide
+    via UserPlatformRole and only ever consulted by get_platform_permissions().
+    workspace-scope roles (e.g. "workspace_owner") are granted within one
+    workspace's membership via WorkspaceMembershipRole and only ever
+    consulted by get_workspace_permissions() for that workspace - the same
+    role is a reusable template grantable independently in every workspace,
+    not tied to one. A role's permission keys must match its own scope
+    (platform.* only for scope=platform, workspace.* only for scope=
+    workspace) - enforced in services/permissions.py, not here.
+
+    rank is the hierarchy/seniority primitive, independent of scope and of
+    what permissions the role holds: lower number = more senior, 0 is the
+    highest possible authority. An actor can only create/rename/re-rank/
+    edit-permissions-of/delete/grant/revoke a role whose rank is strictly
+    greater (more junior) than their own effective rank - never a role at
+    their own rank or above, even one they hold themselves. This means rank
+    0 becomes permanently frozen via the API once assigned (nobody can ever
+    hold a rank below 0) - a deliberate consequence, not a bug; see
+    docs/DECISIONS.md.
+
+    is_system marks the originally-seeded roles (platform_admin,
+    workspace_owner, workspace_member) - purely informational (a "built-in"
+    badge in the UI), no longer gates anything: any role, seeded or not, can
+    be deleted if the actor's rank permits it. seed_rbac_defaults() self-
+    heals a seeded role's rank/permissions/existence on every boot."""
 
     __tablename__ = "roles"
     __table_args__ = (CheckConstraint("scope IN ('platform', 'workspace')", name="ck_role_scope"),)
@@ -192,6 +217,7 @@ class Role(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     name: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
     scope: Mapped[str] = mapped_column(String(20), nullable=False)
+    rank: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     is_system: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 

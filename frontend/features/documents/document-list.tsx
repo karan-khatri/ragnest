@@ -7,6 +7,8 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useAuthStore } from "@/features/auth/store"
+import { useWorkspaceMembers } from "@/features/workspaces/api"
 import { useWorkspaceStore } from "@/features/workspaces/store"
 import { formatRelativeTime } from "@/lib/utils"
 
@@ -14,8 +16,16 @@ import { type DocumentStatus, useDeleteDocument, useDocuments } from "./api"
 import { DocumentStatusBadge } from "./status-badge"
 
 export function DocumentList() {
+  const currentUser = useAuthStore((state) => state.user)
   const activeWorkspaceId = useWorkspaceStore((state) => state.activeWorkspaceId)
   const { data: documents, isLoading, error } = useDocuments(activeWorkspaceId)
+  // Fetched once for the whole list (not per row) to know whether I can
+  // delete documents I didn't upload myself in this workspace.
+  const { data: members } = useWorkspaceMembers(activeWorkspaceId)
+  const canDeleteAnyDocument =
+    (members?.find((m) => m.user_id === currentUser?.id)?.permissions ?? []).includes(
+      "workspace.documents.delete",
+    )
 
   if (isLoading) {
     return (
@@ -62,7 +72,11 @@ export function DocumentList() {
         </thead>
         <tbody>
           {documents.map((document) => (
-            <DocumentRow key={document.id} document={document} />
+            <DocumentRow
+              key={document.id}
+              document={document}
+              canDelete={document.user_id === currentUser?.id || canDeleteAnyDocument}
+            />
           ))}
         </tbody>
       </table>
@@ -70,7 +84,13 @@ export function DocumentList() {
   )
 }
 
-function DocumentRow({ document }: { readonly document: DocumentStatus }) {
+function DocumentRow({
+  document,
+  canDelete,
+}: {
+  readonly document: DocumentStatus
+  readonly canDelete: boolean
+}) {
   const deleteDocument = useDeleteDocument()
 
   return (
@@ -89,28 +109,30 @@ function DocumentRow({ document }: { readonly document: DocumentStatus }) {
       </td>
       <td className="py-3 text-muted-foreground">{formatRelativeTime(document.created_at)}</td>
       <td className="py-3 text-right">
-        <ConfirmDialog
-          trigger={
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground hover:text-destructive"
-              aria-label={`Delete ${document.original_filename}`}
-            >
-              <Trash2 className="size-4" aria-hidden="true" />
-            </Button>
-          }
-          title="Delete document?"
-          description={`"${document.original_filename}" will be permanently removed from storage and search. This can't be undone.`}
-          onConfirm={async () => {
-            try {
-              await deleteDocument.mutateAsync(document.id)
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Could not delete document")
-              throw err
+        {canDelete ? (
+          <ConfirmDialog
+            trigger={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground hover:text-destructive"
+                aria-label={`Delete ${document.original_filename}`}
+              >
+                <Trash2 className="size-4" aria-hidden="true" />
+              </Button>
             }
-          }}
-        />
+            title="Delete document?"
+            description={`"${document.original_filename}" will be permanently removed from storage and search. This can't be undone.`}
+            onConfirm={async () => {
+              try {
+                await deleteDocument.mutateAsync(document.id)
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Could not delete document")
+                throw err
+              }
+            }}
+          />
+        ) : null}
       </td>
     </tr>
   )

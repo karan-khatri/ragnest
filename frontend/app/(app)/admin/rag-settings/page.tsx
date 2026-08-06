@@ -35,7 +35,7 @@ export default function RagSettingsPage() {
     }
   }, [settings])
 
-  if (currentUser && !currentUser.roles.includes("platform_admin")) {
+  if (currentUser && !currentUser.permissions.includes("platform.rag_settings.manage")) {
     return (
       <div className="mx-auto w-full max-w-2xl px-6 py-8">
         <p className="text-sm text-muted-foreground">
