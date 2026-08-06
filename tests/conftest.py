@@ -7,9 +7,11 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.db.models  # noqa: F401 - registers User/Document with Base.metadata
+import app.services.reindex as reindex_module
 from app.core.rate_limit import limiter
 from app.db.base import Base
 from app.services.permissions import seed_rbac_defaults
+from app.services.rag_settings import load_runtime_settings
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +21,16 @@ def _reset_rate_limiter() -> None:
     "testclient" IP, so without a reset, unrelated tests hitting
     /auth/login or /auth/register would exhaust each other's quota."""
     limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_reindex_job() -> None:
+    """services.reindex._job is a module-level singleton tracking the
+    current/last rebuild-index run - reset it so a "running"/"completed"
+    state from one test can't leak into another's assertions."""
+    reindex_module._job.update(
+        status="idle", total=0, processed=0, failed=0, started_at=None, finished_at=None
+    )
 
 
 @pytest.fixture
@@ -41,6 +53,12 @@ async def test_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
     # create_workspace()/add_member() look up seeded role ids immediately -
     # the real app does this once via _bootstrap_infra(), tests need it too.
     await seed_rbac_defaults()
+    # documents.create_document() reads get_runtime_settings() (the cached
+    # module-level singleton) to stamp index_config_id/pipeline_id at
+    # creation time - it raises if load_runtime_settings() never ran, so
+    # every test using this fixture needs this the same way it needs RBAC
+    # seeded, not just the tests that explicitly touch RAG settings.
+    await load_runtime_settings()
 
     yield
 

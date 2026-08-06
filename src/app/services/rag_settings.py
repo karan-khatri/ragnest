@@ -1,91 +1,162 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass
+
+from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.exceptions import ServiceError
-from app.db.models import RagRuntimeSettings
+from app.db.models import (
+    Assistant,
+    GenerationConfig,
+    IndexConfig,
+    ModelProvider,
+    Pipeline,
+    PromptTemplate,
+    RetrievalConfig,
+    Workspace,
+)
 from app.db.session import async_session_factory
 
 logger = logging.getLogger(__name__)
 
-_SINGLETON_ID = "default"
+# field name -> which config table it lives on. Used by update_runtime_settings()
+# to route a flat PATCH payload to the right config category, and to decide
+# which category(ies) actually need a new versioned row.
+_GENERATION_FIELDS = {
+    "llm_provider_id",
+    "temperature",
+    "top_p",
+    "max_tokens",
+    "system_prompt_id",
+    "response_format",
+    "enable_streaming",
+    "enable_citations",
+}
+_RETRIEVAL_FIELDS = {
+    "top_k",
+    "candidate_pool_size",
+    "similarity_threshold",
+    "search_type",
+    "hybrid_alpha",
+    "reranker_provider_id",
+    "enable_query_rewrite",
+    "rewrite_prompt_id",
+    "enable_context_compression",
+    "compression_prompt_id",
+    "enable_multi_query",
+    "multi_query_count",
+}
+_INDEX_FIELDS = {
+    "chunking_strategy",
+    "chunk_size",
+    "chunk_overlap",
+    "semantic_similarity_threshold",
+    "embedding_provider_id",
+}
 
-_VALID_LLM_PROVIDERS = {"ollama", "grok"}
-_VALID_CHUNKING_STRATEGIES = {"char", "semantic"}
-_VALID_EMBEDDING_PROVIDERS = {"ollama", "sentence_transformers"}
-_VALID_RERANKER_PROVIDERS = {"cross_encoder", "none"}
-
-# field -> allowed values, for fields that are a fixed enum rather than free text.
 _ALLOWED_VALUES = {
-    "llm_provider": _VALID_LLM_PROVIDERS,
-    "chunking_strategy": _VALID_CHUNKING_STRATEGIES,
-    "embedding_provider": _VALID_EMBEDDING_PROVIDERS,
-    "reranker_provider": _VALID_RERANKER_PROVIDERS,
+    "response_format": {"markdown", "json"},
+    "search_type": {"auto", "dense", "bm25", "hybrid"},
+    "chunking_strategy": {"char", "semantic"},
+}
+# field -> (min, max), both inclusive except top_p (min is exclusive - see
+# _validate_changes()).
+_RANGE_CONSTRAINTS: dict[str, tuple[float, float]] = {
+    "temperature": (0.0, 2.0),
+    "top_p": (0.0, 1.0),
+    "top_k": (1, 50),
+    "candidate_pool_size": (1, 200),
+    "similarity_threshold": (0.0, 1.0),
+    "hybrid_alpha": (0.0, 1.0),
+    "multi_query_count": (2, 5),
+    "chunk_size": (100, 8000),
+    "semantic_similarity_threshold": (0.0, 1.0),
 }
 
 
 @dataclass(frozen=True)
 class RuntimeRagConfig:
+    """The in-memory source of truth every hot-path provider factory and the
+    retrieval/generation pipeline reads from - a flattened, resolved view of
+    the currently active Pipeline (see db/models.py's Pipeline docstring),
+    joined through its GenerationConfig/RetrievalConfig/IndexConfig and
+    their referenced ModelProviders/PromptTemplates. Set once at startup by
+    load_runtime_settings() and refreshed by update_runtime_settings() - see
+    docs/DECISIONS.md for why this isn't re-resolved from the DB per
+    request."""
+
+    pipeline_id: str
+    # The active IndexConfig's own id - stamped onto Document.index_config_id
+    # at ingest time (services/ingestion.py) for traceability. Not otherwise
+    # consumed by the chunking/embedding call sites, which just read the
+    # resolved chunking_strategy/chunk_size/embedding_provider/embedding_model
+    # fields below.
+    index_config_id: str
+    # Generation
     llm_provider: str
     llm_model: str
+    llm_temperature: float
+    llm_top_p: float
+    llm_max_tokens: int | None
+    system_prompt: str | None
+    response_format: str
+    enable_streaming: bool
+    enable_citations: bool
+    # Retrieval
+    rag_top_k: int
+    rag_candidate_pool_size: int
+    rag_similarity_threshold: float
+    search_type: str
+    hybrid_alpha: float
+    reranker_provider: str | None  # None = disabled
+    reranker_model: str | None
+    enable_query_rewrite: bool
+    rewrite_prompt: str | None
+    enable_context_compression: bool
+    compression_prompt: str | None
+    enable_multi_query: bool
+    multi_query_count: int
+    # Indexing
     chunking_strategy: str
+    chunk_size: int
+    chunk_overlap: int
+    semantic_similarity_threshold: float
     embedding_provider: str
-    ollama_embedding_model: str
-    st_embedding_model: str
-    reranker_provider: str
-    rag_reranker_model: str
+    embedding_model: str
 
 
-# The in-memory source of truth for the running process, set once at startup
-# by load_runtime_settings() and kept current by update_runtime_settings() -
-# see docs/DECISIONS.md for why this isn't re-read from the DB per request.
+@dataclass(frozen=True)
+class PipelineDetail:
+    """The un-flattened view - every row involved, for the admin API (which
+    needs ids/labels/versions, not just resolved values)."""
+
+    pipeline: Pipeline
+    generation_config: GenerationConfig
+    retrieval_config: RetrievalConfig
+    index_config: IndexConfig
+    llm_provider: ModelProvider
+    embedding_provider: ModelProvider
+    reranker_provider: ModelProvider | None
+    system_prompt: PromptTemplate | None
+    rewrite_prompt: PromptTemplate | None
+    compression_prompt: PromptTemplate | None
+
+
 _current: RuntimeRagConfig | None = None
 
 
-def _row_to_config(row: RagRuntimeSettings) -> RuntimeRagConfig:
-    return RuntimeRagConfig(
-        llm_provider=row.llm_provider,
-        llm_model=row.llm_model,
-        chunking_strategy=row.chunking_strategy,
-        embedding_provider=row.embedding_provider,
-        ollama_embedding_model=row.ollama_embedding_model,
-        st_embedding_model=row.st_embedding_model,
-        reranker_provider=row.reranker_provider,
-        rag_reranker_model=row.rag_reranker_model,
-    )
-
-
 async def load_runtime_settings() -> RuntimeRagConfig:
-    """Loads the singleton settings row, creating it from the env-based
-    Settings defaults on first boot so a fresh deploy behaves exactly as it
-    does today until an admin changes something. Called once from
-    _bootstrap_infra() before the app starts serving requests."""
+    """Seeds default data if none exists yet (fresh DB - see
+    seed_default_pipeline()), then resolves and caches the active Pipeline.
+    Called once from _bootstrap_infra() before the app starts serving
+    requests."""
     global _current
-
-    async with async_session_factory() as session:
-        row = await session.get(RagRuntimeSettings, _SINGLETON_ID)
-        if row is None:
-            settings = get_settings()
-            row = RagRuntimeSettings(
-                id=_SINGLETON_ID,
-                llm_provider=settings.llm_provider,
-                llm_model=settings.llm_model,
-                chunking_strategy=settings.chunking_strategy,
-                embedding_provider=settings.embedding_provider,
-                ollama_embedding_model=settings.ollama_embedding_model,
-                st_embedding_model=settings.st_embedding_model,
-                reranker_provider=settings.reranker_provider,
-                rag_reranker_model=settings.rag_reranker_model,
-            )
-            session.add(row)
-            await session.commit()
-            await session.refresh(row)
-            logger.info("Seeded rag_runtime_settings from env defaults: %s", row.__dict__)
-
-    _current = _row_to_config(row)
-    logger.info("Loaded runtime RAG settings: %s", _current)
+    await seed_default_pipeline()
+    _current = await _resolve_active_pipeline()
+    logger.info("Loaded runtime RAG settings: pipeline_id=%s", _current.pipeline_id)
     return _current
 
 
@@ -98,53 +169,365 @@ def get_runtime_settings() -> RuntimeRagConfig:
     return _current
 
 
-async def get_settings_row() -> RagRuntimeSettings:
-    """Fetches the full DB row (including updated_at/updated_by) for the
-    admin API - the in-memory RuntimeRagConfig above intentionally only
-    carries what the hot-path provider factories need."""
+async def seed_default_pipeline() -> None:
+    """Idempotent: no-ops if an active Pipeline already exists. On a live
+    deployment this was already done once by migration
+    fe9923d404e9's data-seeding step; this function exists so a fresh SQLite
+    test database - built via Base.metadata.create_all(), which only
+    creates empty tables and never runs a migration's data-seeding code -
+    still ends up with usable data, exactly the same reason
+    services/permissions.py's seed_rbac_defaults() exists and is called
+    from tests/conftest.py's test_db fixture."""
     async with async_session_factory() as session:
-        row = await session.get(RagRuntimeSettings, _SINGLETON_ID)
-        if row is None:
-            raise ServiceError("Runtime RAG settings have not been initialized yet", status_code=500)
-        return row
+        existing = (
+            await session.execute(select(Pipeline.id).where(Pipeline.is_active.is_(True)))
+        ).scalar_one_or_none()
+        if existing is not None:
+            return
+
+        settings = get_settings()
+        now_providers: dict[str, ModelProvider] = {}
+        for kind, provider, model_name in (
+            ("llm", "ollama", settings.llm_model),
+            ("llm", "grok", "grok-4"),
+            ("embedding", "ollama", settings.ollama_embedding_model),
+            ("embedding", "sentence_transformers", settings.st_embedding_model),
+            ("reranker", "cross_encoder", settings.rag_reranker_model),
+        ):
+            row = ModelProvider(
+                id=str(uuid.uuid4()), kind=kind, provider=provider, model_name=model_name, is_active=True
+            )
+            session.add(row)
+            now_providers[f"{kind}:{provider}"] = row
+        await session.flush()
+
+        generation_config = GenerationConfig(
+            id=str(uuid.uuid4()),
+            llm_provider_id=now_providers["llm:ollama"].id,
+            temperature=settings.llm_temperature,
+            top_p=1.0,
+            response_format="markdown",
+            enable_streaming=True,
+            enable_citations=True,
+        )
+        retrieval_config = RetrievalConfig(
+            id=str(uuid.uuid4()),
+            top_k=settings.rag_top_k,
+            candidate_pool_size=settings.rag_candidate_pool_size,
+            similarity_threshold=0.0,
+            search_type="auto",
+            hybrid_alpha=0.5,
+            reranker_provider_id=now_providers["reranker:cross_encoder"].id,
+            enable_query_rewrite=True,
+            enable_context_compression=True,
+            enable_multi_query=False,
+            multi_query_count=3,
+        )
+        index_config = IndexConfig(
+            id=str(uuid.uuid4()),
+            chunking_strategy=settings.chunking_strategy,
+            chunk_size=settings.chunk_size,
+            chunk_overlap=settings.chunk_overlap,
+            semantic_similarity_threshold=settings.semantic_chunk_similarity_threshold,
+            embedding_provider_id=now_providers["embedding:ollama"].id,
+        )
+        session.add_all([generation_config, retrieval_config, index_config])
+        await session.flush()
+
+        pipeline = Pipeline(
+            id=str(uuid.uuid4()),
+            name="Default Pipeline",
+            version=1,
+            generation_config_id=generation_config.id,
+            retrieval_config_id=retrieval_config.id,
+            index_config_id=index_config.id,
+            is_active=True,
+        )
+        session.add(pipeline)
+        await session.flush()
+
+        workspace_ids = (await session.execute(select(Workspace.id))).scalars().all()
+        for workspace_id in workspace_ids:
+            session.add(
+                Assistant(
+                    id=str(uuid.uuid4()),
+                    workspace_id=workspace_id,
+                    name="Default Assistant",
+                    active_pipeline_id=pipeline.id,
+                    is_default=True,
+                )
+            )
+
+        await session.commit()
+    logger.info("Seeded default Pipeline and per-workspace Assistants")
 
 
-async def update_runtime_settings(updated_by: str, **changes: str | None) -> RagRuntimeSettings:
-    """Applies a partial update (None/absent fields are left unchanged),
-    validates enum-like fields against their allowed values, persists to the
-    DB, and updates the in-memory config every provider factory reads from -
-    no separate cache-invalidation step needed, see services/llm/__init__.py
-    and friends."""
-    global _current
+async def _get_active_pipeline_row(session) -> Pipeline:
+    pipeline = (
+        await session.execute(select(Pipeline).where(Pipeline.is_active.is_(True)))
+    ).scalars().first()
+    if pipeline is None:
+        raise ServiceError("No active Pipeline configured", status_code=500)
+    return pipeline
 
-    provided = {key: value for key, value in changes.items() if value is not None}
+
+async def _load_pipeline_detail(session, pipeline: Pipeline) -> PipelineDetail:
+    generation_config = await session.get(GenerationConfig, pipeline.generation_config_id)
+    retrieval_config = await session.get(RetrievalConfig, pipeline.retrieval_config_id)
+    index_config = await session.get(IndexConfig, pipeline.index_config_id)
+    assert generation_config is not None
+    assert retrieval_config is not None
+    assert index_config is not None
+
+    llm_provider = await session.get(ModelProvider, generation_config.llm_provider_id)
+    embedding_provider = await session.get(ModelProvider, index_config.embedding_provider_id)
+    reranker_provider = (
+        await session.get(ModelProvider, retrieval_config.reranker_provider_id)
+        if retrieval_config.reranker_provider_id
+        else None
+    )
+    system_prompt = (
+        await session.get(PromptTemplate, generation_config.system_prompt_id)
+        if generation_config.system_prompt_id
+        else None
+    )
+    rewrite_prompt = (
+        await session.get(PromptTemplate, retrieval_config.rewrite_prompt_id)
+        if retrieval_config.rewrite_prompt_id
+        else None
+    )
+    compression_prompt = (
+        await session.get(PromptTemplate, retrieval_config.compression_prompt_id)
+        if retrieval_config.compression_prompt_id
+        else None
+    )
+    assert llm_provider is not None
+    assert embedding_provider is not None
+
+    return PipelineDetail(
+        pipeline=pipeline,
+        generation_config=generation_config,
+        retrieval_config=retrieval_config,
+        index_config=index_config,
+        llm_provider=llm_provider,
+        embedding_provider=embedding_provider,
+        reranker_provider=reranker_provider,
+        system_prompt=system_prompt,
+        rewrite_prompt=rewrite_prompt,
+        compression_prompt=compression_prompt,
+    )
+
+
+def _detail_to_runtime_config(detail: PipelineDetail) -> RuntimeRagConfig:
+    return RuntimeRagConfig(
+        pipeline_id=detail.pipeline.id,
+        index_config_id=detail.index_config.id,
+        llm_provider=detail.llm_provider.provider,
+        llm_model=detail.llm_provider.model_name,
+        llm_temperature=detail.generation_config.temperature,
+        llm_top_p=detail.generation_config.top_p,
+        llm_max_tokens=detail.generation_config.max_tokens,
+        system_prompt=detail.system_prompt.content if detail.system_prompt else None,
+        response_format=detail.generation_config.response_format,
+        enable_streaming=detail.generation_config.enable_streaming,
+        enable_citations=detail.generation_config.enable_citations,
+        rag_top_k=detail.retrieval_config.top_k,
+        rag_candidate_pool_size=detail.retrieval_config.candidate_pool_size,
+        rag_similarity_threshold=detail.retrieval_config.similarity_threshold,
+        search_type=detail.retrieval_config.search_type,
+        hybrid_alpha=detail.retrieval_config.hybrid_alpha,
+        reranker_provider=detail.reranker_provider.provider if detail.reranker_provider else None,
+        reranker_model=detail.reranker_provider.model_name if detail.reranker_provider else None,
+        enable_query_rewrite=detail.retrieval_config.enable_query_rewrite,
+        rewrite_prompt=detail.rewrite_prompt.content if detail.rewrite_prompt else None,
+        enable_context_compression=detail.retrieval_config.enable_context_compression,
+        compression_prompt=detail.compression_prompt.content if detail.compression_prompt else None,
+        enable_multi_query=detail.retrieval_config.enable_multi_query,
+        multi_query_count=detail.retrieval_config.multi_query_count,
+        chunking_strategy=detail.index_config.chunking_strategy,
+        chunk_size=detail.index_config.chunk_size,
+        chunk_overlap=detail.index_config.chunk_overlap,
+        semantic_similarity_threshold=detail.index_config.semantic_similarity_threshold,
+        embedding_provider=detail.embedding_provider.provider,
+        embedding_model=detail.embedding_provider.model_name,
+    )
+
+
+async def _resolve_active_pipeline() -> RuntimeRagConfig:
+    async with async_session_factory() as session:
+        pipeline = await _get_active_pipeline_row(session)
+        detail = await _load_pipeline_detail(session, pipeline)
+        return _detail_to_runtime_config(detail)
+
+
+async def get_active_pipeline_detail() -> PipelineDetail:
+    """Full, un-flattened view of the active Pipeline - for the admin API."""
+    async with async_session_factory() as session:
+        pipeline = await _get_active_pipeline_row(session)
+        return await _load_pipeline_detail(session, pipeline)
+
+
+async def list_model_providers(kind: str | None = None) -> list[ModelProvider]:
+    async with async_session_factory() as session:
+        stmt = select(ModelProvider).where(ModelProvider.is_active.is_(True))
+        if kind is not None:
+            stmt = stmt.where(ModelProvider.kind == kind)
+        return list((await session.execute(stmt.order_by(ModelProvider.provider))).scalars().all())
+
+
+_NULLABLE_FIELDS = {
+    "max_tokens", "system_prompt_id", "reranker_provider_id", "rewrite_prompt_id", "compression_prompt_id",
+}
+
+
+def _validate_changes(provided: dict[str, object]) -> None:
+    """`provided` only ever contains fields the caller explicitly set (see
+    update_runtime_settings()'s docstring on why None is meaningful here,
+    not just "unspecified") - a None value for anything not in
+    _NULLABLE_FIELDS is a genuine 400, not something to silently skip."""
     for field, value in provided.items():
-        allowed = _ALLOWED_VALUES.get(field)
-        if allowed is not None and value not in allowed:
+        if value is None and field not in _NULLABLE_FIELDS:
+            raise ServiceError(f"{field} cannot be null", status_code=400)
+
+    for field, allowed in _ALLOWED_VALUES.items():
+        if field in provided and provided[field] not in allowed:
             raise ServiceError(
-                f"Invalid value for {field}: {value!r} (must be one of {sorted(allowed)})",
+                f"Invalid value for {field}: {provided[field]!r} (must be one of {sorted(allowed)})",
                 status_code=400,
             )
-        if allowed is None and not value.strip():
-            raise ServiceError(f"{field} cannot be blank", status_code=400)
+    for field, (lo, hi) in _RANGE_CONSTRAINTS.items():
+        if field not in provided or provided[field] is None:
+            continue
+        value = provided[field]
+        assert isinstance(value, int | float)
+        if field == "top_p":
+            if not (0 < value <= hi):
+                raise ServiceError("top_p must be greater than 0 and at most 1", status_code=400)
+        elif not (lo <= value <= hi):
+            raise ServiceError(f"{field} must be between {lo} and {hi}", status_code=400)
+    if provided.get("max_tokens") is not None:
+        max_tokens = provided["max_tokens"]
+        assert isinstance(max_tokens, int)
+        if max_tokens < 1:
+            raise ServiceError("max_tokens must be at least 1", status_code=400)
+
+
+def _validate_index_cross_fields(idx_changes: dict[str, object], current: IndexConfig) -> None:
+    chunk_size = idx_changes.get("chunk_size", current.chunk_size)
+    chunk_overlap = idx_changes.get("chunk_overlap", current.chunk_overlap)
+    assert isinstance(chunk_size, int)
+    assert isinstance(chunk_overlap, int)
+    if chunk_overlap >= chunk_size:
+        raise ServiceError("chunk_overlap must be smaller than chunk_size", status_code=400)
+
+
+def _validate_retrieval_cross_fields(ret_changes: dict[str, object], current: RetrievalConfig) -> None:
+    top_k = ret_changes.get("top_k", current.top_k)
+    candidate_pool_size = ret_changes.get("candidate_pool_size", current.candidate_pool_size)
+    assert isinstance(top_k, int)
+    assert isinstance(candidate_pool_size, int)
+    if candidate_pool_size < top_k:
+        raise ServiceError("candidate_pool_size must be at least top_k", status_code=400)
+
+
+async def _clone_config(
+    session, model_cls: type, current_id: str, changes: dict[str, object], updated_by: str
+) -> str:
+    """Inserts a new row of model_cls copying every field from the row at
+    current_id except id/created_at/created_by, with `changes` applied on
+    top - the append-only "editing inserts a new version" pattern every
+    config table in this module follows (see Pipeline's docstring in
+    db/models.py)."""
+    current = await session.get(model_cls, current_id)
+    assert current is not None
+    data = {
+        col.name: getattr(current, col.name)
+        for col in model_cls.__table__.columns
+        if col.name not in ("id", "created_at", "created_by")
+    }
+    data.update(changes)
+    data["id"] = str(uuid.uuid4())
+    data["created_by"] = updated_by
+    new_row = model_cls(**data)
+    session.add(new_row)
+    await session.flush()
+    return new_row.id
+
+
+async def update_runtime_settings(updated_by: str, **changes: object) -> RuntimeRagConfig:
+    """Applies a partial update - absent fields are left unchanged, but a
+    field that IS present with value None means "clear this to NULL" (e.g.
+    reranker_provider_id=None disables reranking), not "unspecified".
+    Callers must therefore only pass keys they actually mean to change -
+    the admin endpoint achieves this via UpdateRagSettingsRequest.model_
+    fields_set, not model_dump(exclude_none=True) (which would make an
+    explicit null indistinguishable from an omitted field, and so unable to
+    ever clear a nullable field back to NULL once set). Routes each changed
+    field to its owning config category (Generation/Retrieval/Index - see
+    the _*_FIELDS sets above), and for each category that actually changed,
+    inserts a new versioned row (_clone_config()) rather than mutating the
+    existing one - then inserts a new Pipeline row composing whichever
+    config ids are now current (reused for untouched categories) and flips
+    is_active. See Pipeline's docstring in db/models.py for why."""
+    provided = dict(changes)
+    _validate_changes(provided)
+
+    gen_changes = {k: v for k, v in provided.items() if k in _GENERATION_FIELDS}
+    ret_changes = {k: v for k, v in provided.items() if k in _RETRIEVAL_FIELDS}
+    idx_changes = {k: v for k, v in provided.items() if k in _INDEX_FIELDS}
 
     async with async_session_factory() as session:
-        row = await session.get(RagRuntimeSettings, _SINGLETON_ID)
-        if row is None:
-            raise ServiceError("Runtime RAG settings have not been initialized yet", status_code=500)
-        for field, value in provided.items():
-            setattr(row, field, value)
-        row.updated_by = updated_by
-        await session.commit()
-        await session.refresh(row)
+        active_pipeline = await _get_active_pipeline_row(session)
 
-    _current = _row_to_config(row)
-    logger.info("Updated runtime RAG settings (by user %s): %s", updated_by, provided)
-    if "embedding_provider" in provided:
+        generation_config_id = active_pipeline.generation_config_id
+        retrieval_config_id = active_pipeline.retrieval_config_id
+        index_config_id = active_pipeline.index_config_id
+
+        if ret_changes:
+            current_retrieval_config = await session.get(RetrievalConfig, active_pipeline.retrieval_config_id)
+            assert current_retrieval_config is not None
+            _validate_retrieval_cross_fields(ret_changes, current_retrieval_config)
+        if idx_changes:
+            current_index_config = await session.get(IndexConfig, active_pipeline.index_config_id)
+            assert current_index_config is not None
+            _validate_index_cross_fields(idx_changes, current_index_config)
+
+        if gen_changes:
+            generation_config_id = await _clone_config(
+                session, GenerationConfig, active_pipeline.generation_config_id, gen_changes, updated_by
+            )
+        if ret_changes:
+            retrieval_config_id = await _clone_config(
+                session, RetrievalConfig, active_pipeline.retrieval_config_id, ret_changes, updated_by
+            )
+        if idx_changes:
+            index_config_id = await _clone_config(
+                session, IndexConfig, active_pipeline.index_config_id, idx_changes, updated_by
+            )
+
+        if gen_changes or ret_changes or idx_changes:
+            active_pipeline.is_active = False
+            new_pipeline = Pipeline(
+                id=str(uuid.uuid4()),
+                name=active_pipeline.name,
+                version=active_pipeline.version + 1,
+                generation_config_id=generation_config_id,
+                retrieval_config_id=retrieval_config_id,
+                index_config_id=index_config_id,
+                is_active=True,
+                created_by=updated_by,
+            )
+            session.add(new_pipeline)
+
+        await session.commit()
+
+    global _current
+    _current = await _resolve_active_pipeline()
+    logger.info("Updated runtime RAG settings (by user %s): %s", updated_by, sorted(provided))
+    if idx_changes:
         logger.warning(
-            "embedding_provider changed to %r - existing Weaviate vectors were embedded with a "
-            "different model/dimensionality and will not match new queries until documents are "
-            "re-ingested. See docs/DECISIONS.md.",
-            provided["embedding_provider"],
+            "Index configuration changed (%s) - existing documents won't reflect the new chunking/"
+            "embedding settings until reindexed. See docs/DECISIONS.md.",
+            sorted(idx_changes),
         )
-    return row
+    return _current

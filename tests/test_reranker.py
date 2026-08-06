@@ -71,7 +71,7 @@ async def test_noop_reranker_falls_back_to_rrf_score_for_citations() -> None:
 async def test_get_reranker_returns_cross_encoder_for_default_setting() -> None:
     _reset_cache()
     fake_settings = MagicMock(
-        reranker_provider="cross_encoder", rag_reranker_model="cross-encoder/ms-marco-MiniLM-L-6-v2"
+        reranker_provider="cross_encoder", reranker_model="cross-encoder/ms-marco-MiniLM-L-6-v2"
     )
     fake_model = MagicMock()
 
@@ -87,7 +87,7 @@ async def test_get_reranker_returns_cross_encoder_for_default_setting() -> None:
 
 async def test_get_reranker_returns_noop_when_configured() -> None:
     _reset_cache()
-    fake_settings = MagicMock(reranker_provider="none", rag_reranker_model="unused")
+    fake_settings = MagicMock(reranker_provider=None, reranker_model=None)
 
     with patch("app.services.reranker.get_runtime_settings", return_value=fake_settings):
         provider = await get_reranker()
@@ -98,7 +98,7 @@ async def test_get_reranker_returns_noop_when_configured() -> None:
 
 async def test_get_reranker_raises_for_unsupported_provider() -> None:
     _reset_cache()
-    fake_settings = MagicMock(reranker_provider="made-up-provider", rag_reranker_model="unused")
+    fake_settings = MagicMock(reranker_provider="made-up-provider", reranker_model="unused")
 
     with patch("app.services.reranker.get_runtime_settings", return_value=fake_settings):
         with pytest.raises(ValueError, match="Unsupported reranker provider"):
@@ -110,7 +110,7 @@ async def test_get_reranker_raises_for_unsupported_provider() -> None:
 async def test_get_reranker_reuses_the_cached_instance_when_config_is_unchanged() -> None:
     _reset_cache()
     fake_settings = MagicMock(
-        reranker_provider="cross_encoder", rag_reranker_model="cross-encoder/ms-marco-MiniLM-L-6-v2"
+        reranker_provider="cross_encoder", reranker_model="cross-encoder/ms-marco-MiniLM-L-6-v2"
     )
     fake_model = MagicMock()
 

@@ -1,15 +1,15 @@
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
-from app.core.config import get_settings
-from app.core.logging import get_rag_pipeline_logger
+from app.core.logging import get_rag_pipeline_logger, redact_secrets
 from app.db.models import Message
 from app.services.embeddings import get_embeddings
-from app.services.llm import LLMProvider, get_llm_provider
+from app.services.llm import LLMProvider, collect_response, get_llm_provider
 from app.services.rag_retrieval import Intent, RetrievalContext, get_strategy
-from app.services.rag_settings import get_runtime_settings
+from app.services.rag_settings import RuntimeRagConfig, get_runtime_settings
 from app.services.reranker import get_reranker
 
 logger = get_rag_pipeline_logger()
@@ -93,13 +93,24 @@ class ChatResult:
     llm_model: str
 
 
-async def _collect(provider: LLMProvider, messages: list[dict[str, str]]) -> str:
-    """Collects a full stream_generate() response into a single string - used
-    for the pipeline's non-streaming LLM calls (classify+rewrite, compression, title)."""
-    text = ""
-    async for piece in provider.stream_generate(messages):
-        text += piece
-    return text
+def _join_raw_chunks(chunks: list[dict[str, object]]) -> str:
+    return "\n\n".join(f"[{chunk.get('filename', 'unknown')}] {chunk.get('text', '')}" for chunk in chunks)
+
+
+async def _collect(provider: LLMProvider, messages: list[dict[str, str]], runtime: RuntimeRagConfig) -> str:
+    """Thin wrapper around collect_response() (services/llm) fixing the
+    generation params to the platform default - used for the pipeline's
+    non-streaming LLM calls (classify+rewrite, compression, title), which
+    always use the platform default, same as they always use the
+    platform-default provider/model - see stream_chat_response()'s
+    docstring."""
+    return await collect_response(
+        provider,
+        messages,
+        temperature=runtime.llm_temperature,
+        top_p=runtime.llm_top_p,
+        max_tokens=runtime.llm_max_tokens,
+    )
 
 
 def _first_sentence(text: str, max_length: int = _TITLE_MAX_LENGTH) -> str:
@@ -140,12 +151,19 @@ def _parse_classify_and_rewrite(raw: str, original_query: str) -> RewriteResult:
     return RewriteResult(query=query, intent=intent, entities=entities)
 
 
-async def _classify_and_rewrite(query: str, history: list[Message]) -> RewriteResult:
+async def _classify_and_rewrite(query: str, history: list[Message], runtime: RuntimeRagConfig) -> RewriteResult:
     """Rewrites the query into a standalone search query and classifies its
     intent in one LLM call, using recent history so follow-ups ("what about
     its pricing?") resolve correctly. Never blocks retrieval: falls back to
     the original query with general intent on any failure or unparseable
-    output."""
+    output.
+
+    This LLM call always runs, even when runtime.enable_query_rewrite is
+    False - intent classification is load-bearing for retrieval strategy
+    selection below (see stream_chat_response()), so "disabled" can't mean
+    "skip this call." It only means "discard the rewritten query text and
+    search with the user's original wording instead" - not a latency
+    saver, just a different search string."""
     recent_history = history[-_REWRITE_HISTORY_TURNS:]
     messages: list[dict[str, str]] = [
         {"role": "system", "content": _CLASSIFY_AND_REWRITE_SYSTEM_PROMPT}
@@ -163,17 +181,19 @@ async def _classify_and_rewrite(query: str, history: list[Message]) -> RewriteRe
     logger.debug("CLASSIFY+REWRITE messages sent to LLM: %r", messages)
 
     try:
-        raw = await _collect(get_llm_provider(), messages)
+        raw = await _collect(get_llm_provider(), messages, runtime)
     except Exception as exc:
         logger.warning(
             "CLASSIFY+REWRITE failed (%s: %s) - falling back to the original query, general intent",
             type(exc).__name__,
-            exc,
+            redact_secrets(str(exc)),
         )
         return RewriteResult(query=query, intent=Intent.GENERAL, entities=[])
 
     logger.debug("CLASSIFY+REWRITE raw LLM output: %r", raw)
     result = _parse_classify_and_rewrite(raw, query)
+    if not runtime.enable_query_rewrite:
+        result = dataclasses.replace(result, query=query)
     logger.info(
         "CLASSIFY+REWRITE result: %r -> query=%r intent=%s entities=%s",
         query,
@@ -184,20 +204,25 @@ async def _classify_and_rewrite(query: str, history: list[Message]) -> RewriteRe
     return result
 
 
-async def _compress_context(query: str, chunks: list[dict[str, object]]) -> str:
+async def _compress_context(query: str, chunks: list[dict[str, object]], runtime: RuntimeRagConfig) -> str:
     """Extracts only the query-relevant parts of the final chunks via one
     batched LLM call, to cut noise before it reaches the answering LLM. Falls
     back to the raw concatenated chunks (the pre-compression behavior) if
-    compression fails or returns nothing usable."""
+    compression fails, returns nothing usable, or runtime.enable_context_
+    compression is False - the disabled and the failed paths share the same
+    _join_raw_chunks() fallback."""
     logger.info("CONTEXT COMPRESSION request: query=%r chunk_count=%d", query, len(chunks))
 
     if not chunks:
         logger.info("CONTEXT COMPRESSION skipped: no chunks")
         return ""
 
-    raw_context = "\n\n".join(
-        f"[{chunk.get('filename', 'unknown')}] {chunk.get('text', '')}" for chunk in chunks
-    )
+    raw_context = _join_raw_chunks(chunks)
+
+    if not runtime.enable_context_compression:
+        logger.info("CONTEXT COMPRESSION disabled - using raw chunks")
+        return raw_context
+
     logger.debug("CONTEXT COMPRESSION raw context (pre-compression): %r", raw_context)
 
     messages = [
@@ -205,10 +230,12 @@ async def _compress_context(query: str, chunks: list[dict[str, object]]) -> str:
         {"role": "user", "content": f"Question: {query}\n\nExcerpts:\n{raw_context}"},
     ]
     try:
-        compressed = await _collect(get_llm_provider(), messages)
+        compressed = await _collect(get_llm_provider(), messages, runtime)
     except Exception as exc:
         logger.warning(
-            "CONTEXT COMPRESSION failed (%s: %s) - falling back to raw chunks", type(exc).__name__, exc
+            "CONTEXT COMPRESSION failed (%s: %s) - falling back to raw chunks",
+            type(exc).__name__,
+            redact_secrets(str(exc)),
         )
         return raw_context
 
@@ -254,7 +281,7 @@ async def stream_chat_response(
     compression) deliberately always use the platform default, since they're
     plumbing the user never sees as "the model," not the chat experience
     itself."""
-    settings = get_settings()
+    runtime = get_runtime_settings()
 
     logger.info(
         "PIPELINE START workspace_id=%s conversation_id=%s query=%r history_length=%d",
@@ -268,7 +295,7 @@ async def stream_chat_response(
         [{"role": m.role, "content": m.content} for m in history],
     )
 
-    rewrite_result = await _classify_and_rewrite(query, history)
+    rewrite_result = await _classify_and_rewrite(query, history, runtime)
     top_chunks: list[dict[str, object]] = []
 
     if rewrite_result.intent == Intent.TRANSLATION:
@@ -285,7 +312,7 @@ async def stream_chat_response(
             query_vector=query_vector,
             rewritten_query=rewrite_result.query,
             entities=rewrite_result.entities,
-            settings=settings,
+            runtime=runtime,
         )
         logger.info("RETRIEVAL STRATEGY: intent=%s", rewrite_result.intent.value)
         candidates = await strategy.retrieve(ctx)
@@ -302,12 +329,14 @@ async def stream_chat_response(
 
     # Compression judges relevance against the user's actual question, not the
     # retrieval-only rewritten one.
-    context = await _compress_context(query, top_chunks)
+    context = await _compress_context(query, top_chunks, runtime)
 
     system_content = (
         _TRANSLATION_SYSTEM_PROMPT
         if rewrite_result.intent == Intent.TRANSLATION
-        else _SYSTEM_PROMPT_TEMPLATE.format(context=context or "No relevant documents found.")
+        else (runtime.system_prompt or _SYSTEM_PROMPT_TEMPLATE).format(
+            context=context or "No relevant documents found."
+        )
     )
     messages: list[dict[str, str]] = [{"role": "system", "content": system_content}]
     messages.extend({"role": message.role, "content": message.content} for message in history)
@@ -320,12 +349,13 @@ async def stream_chat_response(
     )
     logger.debug("FINAL GENERATION messages sent to LLM: %r", messages)
 
-    runtime_settings = get_runtime_settings()
-    resolved_provider = llm_provider or runtime_settings.llm_provider
-    resolved_model = llm_model or runtime_settings.llm_model
+    resolved_provider = llm_provider or runtime.llm_provider
+    resolved_model = llm_model or runtime.llm_model
 
     answer = ""
-    async for piece in get_llm_provider(llm_provider, llm_model).stream_generate(messages):
+    async for piece in get_llm_provider(llm_provider, llm_model).stream_generate(
+        messages, temperature=runtime.llm_temperature, top_p=runtime.llm_top_p, max_tokens=runtime.llm_max_tokens
+    ):
         answer += piece
         yield piece
 
@@ -349,7 +379,7 @@ async def generate_conversation_title(query: str, answer: str) -> str:
         {"role": "user", "content": f"User: {query}\nAssistant: {answer}"},
     ]
     logger.info("TITLE GENERATION request: query=%r answer_length=%d", query, len(answer))
-    title = await _collect(get_llm_provider(), messages)
+    title = await _collect(get_llm_provider(), messages, get_runtime_settings())
     logger.debug("TITLE GENERATION raw LLM output: %r", title)
     result = _first_sentence(title)
     logger.info("TITLE GENERATION result: %r", result)

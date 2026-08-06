@@ -15,24 +15,30 @@ class GrokProvider(LLMProvider):
     def __init__(self, model: str) -> None:
         settings = get_settings()
         self._model = model
-        self._temperature = settings.llm_temperature
         self._client = httpx.AsyncClient(
             base_url=settings.grok_base_url,
             headers={"Authorization": f"Bearer {settings.grok_api_key}"},
             timeout=120.0,
         )
 
-    async def stream_generate(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
-        async with self._client.stream(
-            "POST",
-            "/chat/completions",
-            json={
-                "model": self._model,
-                "messages": messages,
-                "stream": True,
-                "temperature": self._temperature,
-            },
-        ) as response:
+    async def stream_generate(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float,
+        top_p: float,
+        max_tokens: int | None,
+    ) -> AsyncIterator[str]:
+        body: dict[str, object] = {
+            "model": self._model,
+            "messages": messages,
+            "stream": True,
+            "temperature": temperature,
+            "top_p": top_p,
+        }
+        if max_tokens is not None:
+            body["max_tokens"] = max_tokens
+        async with self._client.stream("POST", "/chat/completions", json=body) as response:
             response.raise_for_status()
             async for line in response.aiter_lines():
                 if not line.startswith("data: "):

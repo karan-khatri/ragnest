@@ -11,9 +11,11 @@ __all__ = ["RerankerProvider", "get_reranker"]
 
 # Manual cache keyed by the actual runtime config (not @lru_cache, which
 # would never invalidate) - only reconstructs (and reloads the cross-encoder
-# model) when an admin has actually changed reranker_provider/rag_reranker_model
-# via /admin/rag-settings.
-_cached_key: tuple[str, str] | None = None
+# model) when an admin has actually changed the RetrievalConfig's reranker
+# provider/model via /admin/rag-settings. reranker_provider=None (no
+# reranker_provider_id set) means reranking is disabled - see
+# db/models.py's RetrievalConfig docstring.
+_cached_key: tuple[str | None, str | None] | None = None
 _cached_instance: RerankerProvider | None = None
 
 
@@ -26,12 +28,13 @@ async def get_reranker() -> RerankerProvider:
     the duration."""
     global _cached_key, _cached_instance
     settings = get_runtime_settings()
-    key = (settings.reranker_provider, settings.rag_reranker_model)
+    key = (settings.reranker_provider, settings.reranker_model)
     if key != _cached_key:
-        if settings.reranker_provider == "cross_encoder":
-            _cached_instance = await asyncio.to_thread(CrossEncoderReranker, settings.rag_reranker_model)
-        elif settings.reranker_provider == "none":
+        if settings.reranker_provider is None:
             _cached_instance = NoOpReranker()
+        elif settings.reranker_provider == "cross_encoder":
+            assert settings.reranker_model is not None
+            _cached_instance = await asyncio.to_thread(CrossEncoderReranker, settings.reranker_model)
         else:
             raise ValueError(f"Unsupported reranker provider: {settings.reranker_provider}")
         _cached_key = key

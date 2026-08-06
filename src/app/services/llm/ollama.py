@@ -13,10 +13,19 @@ class OllamaProvider(LLMProvider):
     def __init__(self, model: str) -> None:
         settings = get_settings()
         self._model = model
-        self._temperature = settings.llm_temperature
         self._client = httpx.AsyncClient(base_url=settings.ollama_base_url, timeout=120.0)
 
-    async def stream_generate(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def stream_generate(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float,
+        top_p: float,
+        max_tokens: int | None,
+    ) -> AsyncIterator[str]:
+        options: dict[str, float | int] = {"temperature": temperature, "top_p": top_p}
+        if max_tokens is not None:
+            options["num_predict"] = max_tokens
         async with self._client.stream(
             "POST",
             "/api/chat",
@@ -24,7 +33,7 @@ class OllamaProvider(LLMProvider):
                 "model": self._model,
                 "messages": messages,
                 "stream": True,
-                "options": {"temperature": self._temperature},
+                "options": options,
             },
         ) as response:
             response.raise_for_status()

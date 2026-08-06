@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import UTC, datetime
 
@@ -8,11 +9,29 @@ from sqlalchemy import select
 
 from app.db.models import Document
 from app.db.session import async_session_factory
+from app.services.rag_settings import get_runtime_settings
 from app.services.storage import get_storage
 from app.services.vector_store import get_vector_store
 from app.services.workspaces import is_member
 
 logger = logging.getLogger(__name__)
+
+_MAX_FILENAME_LENGTH = 255
+_UNSAFE_FILENAME_CHARS = re.compile(r"[\x00-\x1f\x7f\\/]")
+
+
+def _sanitize_filename(raw: str) -> str:
+    """The client-supplied file name flows, unsanitized, into an S3 key
+    (document identity comes from the UUID prefix, so this can't traverse
+    within the bucket - S3 has no real directory hierarchy) and into every
+    API response/log line that mentions this document. Strips path
+    separators and control characters (log-injection, header-injection if
+    ever echoed into a Content-Disposition header) and caps length (S3 keys
+    cap at 1024 bytes total). Falls back to a generic name if nothing
+    printable survives, rather than storing an empty string."""
+    cleaned = _UNSAFE_FILENAME_CHARS.sub("_", raw).strip().lstrip(".")
+    cleaned = cleaned[:_MAX_FILENAME_LENGTH]
+    return cleaned or "upload.pdf"
 
 
 async def create_document(
@@ -21,7 +40,15 @@ async def create_document(
     workspace_id: str,
     conversation_id: str | None = None,
 ) -> Document:
+    original_filename = _sanitize_filename(original_filename)
     document_id = str(uuid.uuid4())
+    # Stamps which IndexConfig/Pipeline are active right now - the config
+    # that will actually process this upload. ingest_document() re-stamps
+    # both once processing completes (which matters for Rebuild Index,
+    # where the active config may have changed since the original upload -
+    # see services/reindex.py), but a NOT NULL index_config_id has to be set
+    # from the moment the row exists, not just once ingestion finishes.
+    runtime = get_runtime_settings()
     document = Document(
         id=document_id,
         user_id=user_id,
@@ -30,6 +57,8 @@ async def create_document(
         s3_key=f"uploads/{document_id}/{original_filename}",
         original_filename=original_filename,
         status="pending",
+        index_config_id=runtime.index_config_id,
+        pipeline_id=runtime.pipeline_id,
     )
     async with async_session_factory() as session:
         session.add(document)
@@ -102,7 +131,14 @@ async def update_status(
     status: str,
     error_message: str | None = None,
     chunk_count: int | None = None,
+    index_config_id: str | None = None,
+    pipeline_id: str | None = None,
 ) -> None:
+    """index_config_id/pipeline_id are only ever passed on a "completed"
+    transition (services/ingestion.py) - they stamp exactly which IndexConfig/
+    Pipeline produced this document's current vectors, so a later embedding/
+    chunking settings change can be traced back to "which documents still
+    need reindexing." See db/models.py's Document/IndexConfig docstrings."""
     async with async_session_factory() as session:
         document = await session.get(Document, document_id)
         if document is None:
@@ -113,6 +149,10 @@ async def update_status(
             document.error_message = error_message
         if chunk_count is not None:
             document.chunk_count = chunk_count
+        if index_config_id is not None:
+            document.index_config_id = index_config_id
+        if pipeline_id is not None:
+            document.pipeline_id = pipeline_id
         await session.commit()
     logger.info(
         "Document status updated: id=%s status=%s chunk_count=%s error_message=%r",
@@ -121,6 +161,21 @@ async def update_status(
         chunk_count,
         error_message,
     )
+
+
+async def list_reindexable_documents() -> list[Document]:
+    """Every non-deleted, fully-uploaded document platform-wide (not scoped
+    to one workspace, unlike everything else in this file) - the input set
+    for services/reindex.py's Rebuild Index job. "pending"/"processing"
+    documents are excluded: they're already mid-ingest (or about to be) via
+    the normal upload path, not stalled ones a rebuild needs to rescue."""
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(Document).where(
+                Document.status.in_(("completed", "failed")), Document.deleted_at.is_(None)
+            )
+        )
+        return list(result.scalars().all())
 
 
 async def delete_document(document_id: str) -> None:

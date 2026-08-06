@@ -10,8 +10,10 @@ from app.schemas.admin import (
     AdminUserResponse,
     AdminWorkspaceResponse,
     CreateRoleRequest,
+    ModelProviderResponse,
     PermissionResponse,
     RagSettingsResponse,
+    RebuildIndexStatusResponse,
     RoleChangeAuditResponse,
     RoleResponse,
     UpdateRagSettingsRequest,
@@ -38,7 +40,13 @@ from app.services.permissions import (
     set_role_permission,
     update_role,
 )
-from app.services.rag_settings import get_settings_row, update_runtime_settings
+from app.services.rag_settings import (
+    PipelineDetail,
+    get_active_pipeline_detail,
+    list_model_providers,
+    update_runtime_settings,
+)
+from app.services.reindex import get_rebuild_status, start_rebuild_index
 from app.services.users import get_user_by_id, list_all_users, update_user
 from app.services.workspaces import list_all_workspaces_with_member_counts
 
@@ -126,46 +134,147 @@ async def list_workspaces(
     )
 
 
+_INDEX_AFFECTING_FIELDS = {
+    "chunking_strategy",
+    "chunk_size",
+    "chunk_overlap",
+    "semantic_similarity_threshold",
+    "embedding_provider_id",
+}
+
+
+def _to_rag_settings_response(detail: PipelineDetail, warning: str | None = None) -> RagSettingsResponse:
+    gen, ret, idx = detail.generation_config, detail.retrieval_config, detail.index_config
+    return RagSettingsResponse(
+        pipeline_id=detail.pipeline.id,
+        pipeline_name=detail.pipeline.name,
+        pipeline_version=detail.pipeline.version,
+        llm_provider_id=detail.llm_provider.id,
+        llm_provider=detail.llm_provider.provider,
+        llm_model=detail.llm_provider.model_name,
+        llm_temperature=gen.temperature,
+        llm_top_p=gen.top_p,
+        llm_max_tokens=gen.max_tokens,
+        system_prompt=detail.system_prompt.content if detail.system_prompt else None,
+        response_format=gen.response_format,
+        enable_streaming=gen.enable_streaming,
+        enable_citations=gen.enable_citations,
+        rag_top_k=ret.top_k,
+        rag_candidate_pool_size=ret.candidate_pool_size,
+        rag_similarity_threshold=ret.similarity_threshold,
+        search_type=ret.search_type,
+        hybrid_alpha=ret.hybrid_alpha,
+        reranker_provider_id=detail.reranker_provider.id if detail.reranker_provider else None,
+        reranker_provider=detail.reranker_provider.provider if detail.reranker_provider else None,
+        reranker_model=detail.reranker_provider.model_name if detail.reranker_provider else None,
+        enable_query_rewrite=ret.enable_query_rewrite,
+        enable_context_compression=ret.enable_context_compression,
+        enable_multi_query=ret.enable_multi_query,
+        multi_query_count=ret.multi_query_count,
+        chunking_strategy=idx.chunking_strategy,
+        chunk_size=idx.chunk_size,
+        chunk_overlap=idx.chunk_overlap,
+        semantic_similarity_threshold=idx.semantic_similarity_threshold,
+        embedding_provider_id=detail.embedding_provider.id,
+        embedding_provider=detail.embedding_provider.provider,
+        embedding_model=detail.embedding_provider.model_name,
+        updated_at=detail.pipeline.created_at,
+        updated_by=detail.pipeline.created_by,
+        warning=warning,
+    )
+
+
 @router.get(
     "/rag-settings",
     response_model=APIResponse[RagSettingsResponse],
     summary=(
-        "Get the currently active LLM/chunking/embedding/reranker configuration "
-        "(requires platform.rag_settings.manage)"
+        "Get the currently active AI pipeline configuration (requires platform.rag_settings.manage)"
     ),
 )
 async def get_rag_settings(
     _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
 ) -> APIResponse[RagSettingsResponse]:
-    row = await get_settings_row()
-    return success_response(
-        data=RagSettingsResponse.model_validate(row, from_attributes=True),
-        message="RAG settings retrieved",
-    )
+    detail = await get_active_pipeline_detail()
+    return success_response(data=_to_rag_settings_response(detail), message="RAG settings retrieved")
 
 
 @router.patch(
     "/rag-settings",
     response_model=APIResponse[RagSettingsResponse],
     summary=(
-        "Change the active LLM/chunking/embedding/reranker configuration at runtime, "
-        "no restart required (requires platform.rag_settings.manage)"
+        "Change the active AI pipeline configuration at runtime, no restart required "
+        "(requires platform.rag_settings.manage)"
     ),
 )
 async def patch_rag_settings(
     payload: UpdateRagSettingsRequest,
     admin: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
 ) -> APIResponse[RagSettingsResponse]:
-    row = await update_runtime_settings(admin.id, **payload.model_dump())
+    # model_fields_set (not model_dump(exclude_none=True)) - a field the
+    # client explicitly sent as null (e.g. clearing reranker_provider_id to
+    # disable reranking) must reach update_runtime_settings() as None, not
+    # be silently dropped as if it were never mentioned. See that
+    # function's docstring.
+    changed_fields = payload.model_dump(include=payload.model_fields_set)
+    await update_runtime_settings(admin.id, **changed_fields)
+    detail = await get_active_pipeline_detail()
+
+    index_fields_changed = _INDEX_AFFECTING_FIELDS & changed_fields.keys()
     warning = (
-        "embedding_provider changed - existing documents were embedded with a different "
-        "model/dimensionality and won't match new queries until re-ingested."
-        if payload.embedding_provider is not None
+        "Indexing configuration changed ({}) - existing documents won't reflect the new chunking/"
+        "embedding settings until you rebuild the index.".format(", ".join(sorted(index_fields_changed)))
+        if index_fields_changed
         else None
     )
-    response = RagSettingsResponse.model_validate(row, from_attributes=True)
-    response.warning = warning
-    return success_response(data=response, message="RAG settings updated")
+    return success_response(
+        data=_to_rag_settings_response(detail, warning=warning), message="RAG settings updated"
+    )
+
+
+@router.get(
+    "/model-providers",
+    response_model=APIResponse[list[ModelProviderResponse]],
+    summary=(
+        "List available LLM/embedding/reranker providers, optionally filtered by kind "
+        "(requires platform.rag_settings.manage)"
+    ),
+)
+async def list_model_providers_endpoint(
+    kind: str | None = None,
+    _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
+) -> APIResponse[list[ModelProviderResponse]]:
+    providers = await list_model_providers(kind)
+    return success_response(
+        data=[ModelProviderResponse.model_validate(p) for p in providers],
+        message="Model providers retrieved",
+    )
+
+
+@router.post(
+    "/rag-settings/rebuild-index",
+    response_model=APIResponse[RebuildIndexStatusResponse],
+    summary=(
+        "Reprocess every document under the currently active indexing settings "
+        "(requires platform.rag_settings.manage)"
+    ),
+)
+async def start_rebuild_index_endpoint(
+    _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
+) -> APIResponse[RebuildIndexStatusResponse]:
+    status = await start_rebuild_index()
+    return success_response(data=RebuildIndexStatusResponse(**status), message="Index rebuild started")
+
+
+@router.get(
+    "/rag-settings/rebuild-index",
+    response_model=APIResponse[RebuildIndexStatusResponse],
+    summary="Get the current/last index rebuild job's status (requires platform.rag_settings.manage)",
+)
+async def get_rebuild_index_status_endpoint(
+    _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
+) -> APIResponse[RebuildIndexStatusResponse]:
+    status = get_rebuild_status()
+    return success_response(data=RebuildIndexStatusResponse(**status), message="Rebuild status retrieved")
 
 
 @router.get(

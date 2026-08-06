@@ -7,9 +7,10 @@ from difflib import SequenceMatcher
 from enum import StrEnum
 from itertools import zip_longest
 
-from app.core.config import Settings
-from app.core.logging import get_rag_pipeline_logger
+from app.core.logging import get_rag_pipeline_logger, redact_secrets
 from app.services.embeddings import get_embeddings
+from app.services.llm import collect_response, get_llm_provider
+from app.services.rag_settings import RuntimeRagConfig
 from app.services.vector_store import get_vector_store
 
 logger = get_rag_pipeline_logger()
@@ -25,6 +26,12 @@ _DEDUPE_SIMILARITY_THRESHOLD = 0.85
 
 _YEAR_PATTERN = re.compile(r"\b(19|20)\d{2}\b")
 _DIGIT_PATTERN = re.compile(r"\d")
+
+_MULTI_QUERY_SYSTEM_PROMPT_TEMPLATE = (
+    "Given a user's search query, write {count} alternative phrasings that capture the same "
+    "information need using different words or sentence structure. Respond with exactly {count} "
+    "lines, one phrasing per line, no numbering, no commentary."
+)
 
 
 class Intent(StrEnum):
@@ -47,44 +54,39 @@ class RetrievalContext:
     query_vector: list[float]
     rewritten_query: str
     entities: list[str]
-    settings: Settings
+    runtime: RuntimeRagConfig
 
 
-def _reciprocal_rank_fusion(
-    vector_results: list[dict[str, object]],
-    bm25_results: list[dict[str, object]],
-    k: int = _RRF_K,
-    weights: tuple[float, float] = (1.0, 1.0),
+def _fuse_ranked_lists(
+    sources: list[tuple[str, list[dict[str, object]], float]], k: int = _RRF_K
 ) -> list[dict[str, object]]:
-    """Merges and de-dupes two ranked result lists by their Weaviate object id.
-    Uses rank (not raw score) so vector cosine-similarity and BM25 score -
-    which live on incomparable scales - never need to be normalized against
-    each other. `weights` (vector, bm25) lets a strategy bias fusion toward
-    one source without a separate code path."""
-    vector_weight, bm25_weight = weights
+    """Merges and de-dupes N ranked result lists (each a (label, results,
+    weight) tuple) by their Weaviate object id, via Reciprocal Rank Fusion.
+    Uses rank (not raw score) so lists on incomparable scales (vector
+    cosine-similarity, BM25 score, or N differently-worded query variants'
+    own vector results) never need to be normalized against each other.
+    Generalizes what used to be a fixed 2-source function - needed for
+    multi-query fan-out (N vector-search result lists) on top of the
+    original vector+BM25 fusion, which is now just the N=2 case via
+    _reciprocal_rank_fusion() below."""
     scores: dict[str, float] = {}
     items: dict[str, dict[str, object]] = {}
-    sources: dict[str, list[str]] = {}
-    for label, results, weight in (
-        ("vector", vector_results, vector_weight),
-        ("bm25", bm25_results, bm25_weight),
-    ):
+    sources_log: dict[str, list[str]] = {}
+    for label, results, weight in sources:
         for rank, item in enumerate(results):
             item_id = str(item["id"])
             contribution = weight / (k + rank + 1)
             scores[item_id] = scores.get(item_id, 0.0) + contribution
             items.setdefault(item_id, item)
-            sources.setdefault(item_id, []).append(f"{label}#{rank}(+{contribution:.5f})")
+            sources_log.setdefault(item_id, []).append(f"{label}#{rank}(+{contribution:.5f})")
 
     ranked_ids = sorted(scores, key=lambda item_id: scores[item_id], reverse=True)
 
     logger.info(
-        "MERGE (RRF) request: vector_count=%d bm25_count=%d -> merged_count=%d (k=%d, weights=%s)",
-        len(vector_results),
-        len(bm25_results),
+        "MERGE (RRF) request: sources=%s -> merged_count=%d (k=%d)",
+        [(label, len(results)) for label, results, _ in sources],
         len(ranked_ids),
         k,
-        weights,
     )
     for rank, item_id in enumerate(ranked_ids):
         # Attached for downstream use (NoOpReranker's citation-score fallback)
@@ -95,18 +97,154 @@ def _reciprocal_rank_fusion(
             rank,
             item_id,
             scores[item_id],
-            sources[item_id],
+            sources_log[item_id],
             items[item_id].get("text"),
         )
 
     return [items[item_id] for item_id in ranked_ids]
 
 
+def _reciprocal_rank_fusion(
+    vector_results: list[dict[str, object]],
+    bm25_results: list[dict[str, object]],
+    k: int = _RRF_K,
+    weights: tuple[float, float] = (1.0, 1.0),
+) -> list[dict[str, object]]:
+    """The original 2-source (vector, bm25) fusion - now a thin wrapper
+    around the generalized _fuse_ranked_lists(). `weights` (vector, bm25)
+    lets a strategy bias fusion toward one source without a separate code
+    path."""
+    vector_weight, bm25_weight = weights
+    return _fuse_ranked_lists([("vector", vector_results, vector_weight), ("bm25", bm25_results, bm25_weight)], k)
+
+
+def _resolve_fusion(
+    ctx: RetrievalContext,
+    vector_results: list[dict[str, object]],
+    bm25_results: list[dict[str, object]],
+    default_weights: tuple[float, float] = (1.0, 1.0),
+) -> list[dict[str, object]]:
+    """Applies runtime.search_type's manual override ("dense"/"bm25"/
+    "hybrid"), or falls through to the caller's own per-intent
+    default_weights when search_type is "auto" (the default - today's exact
+    behavior, unchanged). Every _retrieve_* strategy calls this instead of
+    _reciprocal_rank_fusion() directly, so a manual override applies
+    uniformly across every intent rather than needing a special case per
+    strategy."""
+    search_type = ctx.runtime.search_type
+    if search_type == "dense":
+        return _reciprocal_rank_fusion(vector_results, [], weights=(1.0, 0.0))
+    if search_type == "bm25":
+        return _reciprocal_rank_fusion([], bm25_results, weights=(0.0, 1.0))
+    if search_type == "hybrid":
+        alpha = ctx.runtime.hybrid_alpha
+        return _reciprocal_rank_fusion(vector_results, bm25_results, weights=(alpha, 1 - alpha))
+    return _reciprocal_rank_fusion(vector_results, bm25_results, weights=default_weights)
+
+
+def _filter_by_similarity(
+    vector_results: list[dict[str, object]], threshold: float
+) -> list[dict[str, object]]:
+    """Drops vector-search results below a minimum cosine similarity.
+    threshold<=0 is a no-op (the default - disabled). Weaviate's default
+    distance metric (Configure.Vectors.self_provided(), no metric override -
+    see vector_store.py's ensure_schema()) is cosine, so 1 - distance is a
+    valid similarity here; not applied to BM25 results, which are on an
+    incomparable score scale - same reasoning the RRF fusion above already
+    uses rank over raw score for."""
+    if threshold <= 0.0:
+        return vector_results
+    return [result for result in vector_results if (1 - float(result.get("distance", 1.0))) >= threshold]
+
+
+async def _maybe_generate_query_variants(ctx: RetrievalContext, query_text: str) -> list[str]:
+    """Returns [query_text] alone when multi-query retrieval is disabled or
+    the configured count is too small to matter; otherwise
+    [query_text, variant_1, ...] via one extra LLM call asking for
+    alternate phrasings. Fails open (falls back to [query_text]) on any
+    error or unparseable/empty output - same pattern
+    _classify_and_rewrite()/_compress_context() (services/rag.py) use for
+    their own LLM calls."""
+    if not ctx.runtime.enable_multi_query or ctx.runtime.multi_query_count < 2:
+        return [query_text]
+
+    count = ctx.runtime.multi_query_count - 1
+    messages = [
+        {"role": "system", "content": _MULTI_QUERY_SYSTEM_PROMPT_TEMPLATE.format(count=count)},
+        {"role": "user", "content": query_text},
+    ]
+    try:
+        raw = await collect_response(
+            get_llm_provider(),
+            messages,
+            temperature=ctx.runtime.llm_temperature,
+            top_p=ctx.runtime.llm_top_p,
+            max_tokens=ctx.runtime.llm_max_tokens,
+        )
+    except Exception as exc:
+        logger.warning(
+            "MULTI-QUERY generation failed (%s: %s) - using the original query only",
+            type(exc).__name__,
+            redact_secrets(str(exc)),
+        )
+        return [query_text]
+
+    variants = [line.strip() for line in raw.splitlines() if line.strip()]
+    if not variants:
+        logger.warning("MULTI-QUERY generation returned no usable variants - using the original query only")
+        return [query_text]
+
+    logger.info("MULTI-QUERY generated %d variant(s) for %r: %s", len(variants), query_text, variants)
+    return [query_text, *variants[:count]]
+
+
+async def _multi_query_vector_search(
+    ctx: RetrievalContext,
+    base_vector: list[float],
+    query_text: str,
+    pool_size: int,
+    *,
+    multi_query: bool,
+) -> list[dict[str, object]]:
+    """Vector search, fanned out across LLM-generated query-variant
+    rephrasings when runtime.enable_multi_query is on - shared by
+    _dense_and_bm25() and _retrieve_definition() (both dense-eligible
+    intents). multi_query=False opts a caller out entirely - used by
+    _retrieve_comparison()'s per-entity calls, which already do their own
+    fan-out across entities; stacking multi-query fan-out on top would
+    multiply cost by N-variants x N-entities, and TRANSLATION never reaches
+    retrieval at all (see stream_chat_response() in rag.py)."""
+    store = get_vector_store()
+    variants = await _maybe_generate_query_variants(ctx, query_text) if multi_query else [query_text]
+
+    if len(variants) == 1:
+        return await store.search(ctx.workspace_id, ctx.conversation_id, base_vector, pool_size)
+
+    embeddings = await get_embeddings()
+    per_variant_results = [await store.search(ctx.workspace_id, ctx.conversation_id, base_vector, pool_size)]
+    for variant in variants[1:]:
+        variant_vector = await embeddings.embed(variant)
+        per_variant_results.append(
+            await store.search(ctx.workspace_id, ctx.conversation_id, variant_vector, pool_size)
+        )
+    return _fuse_ranked_lists(
+        [(f"variant{i}", results, 1.0) for i, results in enumerate(per_variant_results)]
+    )
+
+
 async def _dense_and_bm25(
-    ctx: RetrievalContext, query_vector: list[float], query_text: str, pool_size: int
+    ctx: RetrievalContext,
+    query_vector: list[float],
+    query_text: str,
+    pool_size: int,
+    *,
+    multi_query: bool = True,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     store = get_vector_store()
-    vector_results = await store.search(ctx.workspace_id, ctx.conversation_id, query_vector, pool_size)
+    vector_results = await _multi_query_vector_search(
+        ctx, query_vector, query_text, pool_size, multi_query=multi_query
+    )
+    vector_results = _filter_by_similarity(vector_results, ctx.runtime.rag_similarity_threshold)
     bm25_results = await store.bm25_search(ctx.workspace_id, ctx.conversation_id, query_text, pool_size)
     return vector_results, bm25_results
 
@@ -143,35 +281,46 @@ def _dedupe_near_identical(
 
 async def _retrieve_general(ctx: RetrievalContext) -> list[dict[str, object]]:
     vector_results, bm25_results = await _dense_and_bm25(
-        ctx, ctx.query_vector, ctx.rewritten_query, ctx.settings.rag_candidate_pool_size
+        ctx, ctx.query_vector, ctx.rewritten_query, ctx.runtime.rag_candidate_pool_size
     )
-    return _reciprocal_rank_fusion(vector_results, bm25_results)
+    return _resolve_fusion(ctx, vector_results, bm25_results)
 
 
 async def _retrieve_definition(ctx: RetrievalContext) -> list[dict[str, object]]:
-    # Definitions are conceptual, not keyword-exact - dense-only.
-    store = get_vector_store()
-    vector_results = await store.search(
-        ctx.workspace_id, ctx.conversation_id, ctx.query_vector, ctx.settings.rag_candidate_pool_size
+    # Definitions are conceptual, not keyword-exact - dense-only under the
+    # default "auto" search_type, and BM25 isn't even queried in that case
+    # (pure wasted cost - "auto" weights it at 0 anyway, see
+    # _resolve_fusion's default_weights=(1.0, 0.0) below). A manual "bm25"/
+    # "hybrid" override still works here like any other intent - only then
+    # is it worth actually fetching BM25 candidates.
+    vector_results = await _multi_query_vector_search(
+        ctx, ctx.query_vector, ctx.rewritten_query, ctx.runtime.rag_candidate_pool_size, multi_query=True
     )
-    return _reciprocal_rank_fusion(vector_results, [])
+    vector_results = _filter_by_similarity(vector_results, ctx.runtime.rag_similarity_threshold)
+    bm25_results: list[dict[str, object]] = []
+    if ctx.runtime.search_type != "auto":
+        store = get_vector_store()
+        bm25_results = await store.bm25_search(
+            ctx.workspace_id, ctx.conversation_id, ctx.rewritten_query, ctx.runtime.rag_candidate_pool_size
+        )
+    return _resolve_fusion(ctx, vector_results, bm25_results, default_weights=(1.0, 0.0))
 
 
 async def _retrieve_specific_fact(ctx: RetrievalContext) -> list[dict[str, object]]:
     # Exact terms matter more than semantic similarity - favor BM25.
     vector_results, bm25_results = await _dense_and_bm25(
-        ctx, ctx.query_vector, ctx.rewritten_query, ctx.settings.rag_candidate_pool_size
+        ctx, ctx.query_vector, ctx.rewritten_query, ctx.runtime.rag_candidate_pool_size
     )
-    return _reciprocal_rank_fusion(vector_results, bm25_results, weights=_BM25_FAVORED_WEIGHTS)
+    return _resolve_fusion(ctx, vector_results, bm25_results, default_weights=_BM25_FAVORED_WEIGHTS)
 
 
 async def _retrieve_calculation(ctx: RetrievalContext) -> list[dict[str, object]]:
     # Numbers are exact tokens BM25 handles well - favor BM25, then also
     # surface numeric-content chunks first among the merged results.
     vector_results, bm25_results = await _dense_and_bm25(
-        ctx, ctx.query_vector, ctx.rewritten_query, ctx.settings.rag_candidate_pool_size
+        ctx, ctx.query_vector, ctx.rewritten_query, ctx.runtime.rag_candidate_pool_size
     )
-    merged = _reciprocal_rank_fusion(vector_results, bm25_results, weights=_BM25_FAVORED_WEIGHTS)
+    merged = _resolve_fusion(ctx, vector_results, bm25_results, default_weights=_BM25_FAVORED_WEIGHTS)
     numeric = [item for item in merged if _has_numeric_content(str(item.get("text", "")))]
     non_numeric = [item for item in merged if not _has_numeric_content(str(item.get("text", "")))]
     return numeric + non_numeric
@@ -179,11 +328,11 @@ async def _retrieve_calculation(ctx: RetrievalContext) -> list[dict[str, object]
 
 async def _retrieve_summary(ctx: RetrievalContext) -> list[dict[str, object]]:
     # Wider net than usual - summary needs broad coverage, not narrow precision.
-    pool_size = ctx.settings.rag_candidate_pool_size * 2
+    pool_size = ctx.runtime.rag_candidate_pool_size * 2
     vector_results, bm25_results = await _dense_and_bm25(
         ctx, ctx.query_vector, ctx.rewritten_query, pool_size
     )
-    return _reciprocal_rank_fusion(vector_results, bm25_results)
+    return _resolve_fusion(ctx, vector_results, bm25_results)
 
 
 async def _retrieve_comparison(ctx: RetrievalContext) -> list[dict[str, object]]:
@@ -195,13 +344,18 @@ async def _retrieve_comparison(ctx: RetrievalContext) -> list[dict[str, object]]
         return await _retrieve_general(ctx)
 
     embeddings = await get_embeddings()
-    pool_size = ctx.settings.rag_candidate_pool_size
+    pool_size = ctx.runtime.rag_candidate_pool_size
     per_entity_ranked: list[list[dict[str, object]]] = []
     for entity in ctx.entities:
         entity_query = f"{ctx.rewritten_query} {entity}"
         entity_vector = await embeddings.embed(entity_query)
-        vector_results, bm25_results = await _dense_and_bm25(ctx, entity_vector, entity_query, pool_size)
-        per_entity_ranked.append(_reciprocal_rank_fusion(vector_results, bm25_results))
+        # multi_query=False: this loop already fans out per entity - see
+        # _multi_query_vector_search()'s docstring for why stacking both
+        # would multiply cost by N-variants x N-entities.
+        vector_results, bm25_results = await _dense_and_bm25(
+            ctx, entity_vector, entity_query, pool_size, multi_query=False
+        )
+        per_entity_ranked.append(_resolve_fusion(ctx, vector_results, bm25_results))
 
     # Round-robin interleave so no single entity's results dominate the
     # eventual top_k just by having a stronger overall match.
@@ -229,7 +383,7 @@ async def _retrieve_procedure(ctx: RetrievalContext) -> list[dict[str, object]]:
 async def _postprocess_default(
     reranked: list[dict[str, object]], ctx: RetrievalContext
 ) -> list[dict[str, object]]:
-    return reranked[: ctx.settings.rag_top_k]
+    return reranked[: ctx.runtime.rag_top_k]
 
 
 async def _postprocess_narrow(
@@ -242,13 +396,13 @@ async def _postprocess_list(
     reranked: list[dict[str, object]], ctx: RetrievalContext
 ) -> list[dict[str, object]]:
     deduped = _dedupe_near_identical(reranked)
-    return deduped[: ctx.settings.rag_top_k]
+    return deduped[: ctx.runtime.rag_top_k]
 
 
 async def _postprocess_timeline(
     reranked: list[dict[str, object]], ctx: RetrievalContext
 ) -> list[dict[str, object]]:
-    top = reranked[: ctx.settings.rag_top_k]
+    top = reranked[: ctx.runtime.rag_top_k]
     with_year = sorted(
         (item for item in top if _extract_year(str(item.get("text", ""))) is not None),
         key=lambda item: _extract_year(str(item.get("text", ""))) or 0,
@@ -260,7 +414,7 @@ async def _postprocess_timeline(
 async def _postprocess_summary(
     reranked: list[dict[str, object]], ctx: RetrievalContext
 ) -> list[dict[str, object]]:
-    target = min(ctx.settings.rag_top_k * _SUMMARY_TOP_K_MULTIPLIER, _SUMMARY_TOP_K_CAP)
+    target = min(ctx.runtime.rag_top_k * _SUMMARY_TOP_K_MULTIPLIER, _SUMMARY_TOP_K_CAP)
     candidates = reranked[:target]
 
     by_doc: dict[str, list[dict[str, object]]] = {}
@@ -287,7 +441,7 @@ async def _postprocess_summary(
 async def _postprocess_procedure(
     reranked: list[dict[str, object]], ctx: RetrievalContext
 ) -> list[dict[str, object]]:
-    anchors = reranked[: ctx.settings.rag_top_k]
+    anchors = reranked[: ctx.runtime.rag_top_k]
     store = get_vector_store()
     by_id: dict[str, dict[str, object]] = {str(item["id"]): item for item in anchors}
 
@@ -302,7 +456,7 @@ async def _postprocess_procedure(
         for neighbor in neighbors:
             by_id.setdefault(str(neighbor["id"]), neighbor)
 
-    cap = ctx.settings.rag_top_k * _PROCEDURE_TOP_K_MULTIPLIER
+    cap = ctx.runtime.rag_top_k * _PROCEDURE_TOP_K_MULTIPLIER
     # Original document order, not relevance order - a procedure reads as a
     # sequence of steps, not as a ranked list of matches.
     ordered = sorted(

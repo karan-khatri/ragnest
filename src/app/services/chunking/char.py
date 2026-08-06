@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from app.core.config import get_settings
 from app.services.chunking.base import (
     Chunk,
     ChunkingStrategy,
@@ -8,13 +7,14 @@ from app.services.chunking.base import (
     page_for_offset,
 )
 from app.services.pdf_extraction import PageText
+from app.services.rag_settings import get_runtime_settings
 
 
 class CharChunker(ChunkingStrategy):
     """Fixed-size sliding-window chunking by character count, with overlap."""
 
     async def chunk(self, pages: list[PageText]) -> list[Chunk]:
-        settings = get_settings()
+        settings = get_runtime_settings()
         chunk_size = settings.chunk_size
         overlap = settings.chunk_overlap
 

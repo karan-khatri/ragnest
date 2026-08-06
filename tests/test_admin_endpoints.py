@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.permissions import bootstrap_grant_platform_role
-from app.services.rag_settings import load_runtime_settings
+from app.services.rag_settings import list_model_providers, load_runtime_settings
 from app.services.users import get_user_by_email
 
 pytestmark = pytest.mark.usefixtures("test_db")
@@ -153,7 +153,7 @@ async def test_normal_user_cannot_access_rag_settings() -> None:
     assert client.get("/api/v1/admin/rag-settings", headers=headers).status_code == 403
     assert (
         client.patch(
-            "/api/v1/admin/rag-settings", json={"reranker_provider": "none"}, headers=headers
+            "/api/v1/admin/rag-settings", json={"reranker_provider_id": None}, headers=headers
         ).status_code
         == 403
     )
@@ -170,15 +170,34 @@ async def test_admin_can_get_and_patch_rag_settings() -> None:
     assert get_response.status_code == 200
     assert get_response.json()["data"]["reranker_provider"] == "cross_encoder"
 
+    # Explicit null clears the (nullable) reranker_provider_id, disabling
+    # reranking - distinct from simply omitting the field, which leaves it
+    # unchanged. See rag_settings.update_runtime_settings()'s docstring.
     patch_response = client.patch(
-        "/api/v1/admin/rag-settings", json={"reranker_provider": "none"}, headers=headers
+        "/api/v1/admin/rag-settings", json={"reranker_provider_id": None}, headers=headers
     )
     assert patch_response.status_code == 200
-    assert patch_response.json()["data"]["reranker_provider"] == "none"
+    assert patch_response.json()["data"]["reranker_provider"] is None
     assert patch_response.json()["data"]["warning"] is None
 
     confirm_response = client.get("/api/v1/admin/rag-settings", headers=headers)
-    assert confirm_response.json()["data"]["reranker_provider"] == "none"
+    assert confirm_response.json()["data"]["reranker_provider"] is None
+
+
+async def test_omitting_a_field_leaves_it_unchanged_but_explicit_null_clears_it() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-omit@example.com")
+    await _promote_to_admin("admin-omit@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    # Change something else, without mentioning reranker_provider_id at all.
+    response = client.patch(
+        "/api/v1/admin/rag-settings", json={"top_k": 8}, headers=headers
+    )
+    assert response.status_code == 200
+    assert response.json()["data"]["reranker_provider"] == "cross_encoder"
+    assert response.json()["data"]["rag_top_k"] == 8
 
 
 async def test_patching_embedding_provider_returns_a_reingestion_warning() -> None:
@@ -188,14 +207,17 @@ async def test_patching_embedding_provider_returns_a_reingestion_warning() -> No
     await _promote_to_admin("admin-embed@example.com")
     headers = {"Authorization": f"Bearer {admin_token}"}
 
+    st_provider = next(p for p in await list_model_providers("embedding") if p.provider == "sentence_transformers")
+
     response = client.patch(
         "/api/v1/admin/rag-settings",
-        json={"embedding_provider": "sentence_transformers"},
+        json={"embedding_provider_id": st_provider.id},
         headers=headers,
     )
 
     assert response.status_code == 200
-    assert "re-ingested" in response.json()["data"]["warning"]
+    assert "rebuild the index" in response.json()["data"]["warning"]
+    assert response.json()["data"]["embedding_provider"] == "sentence_transformers"
 
 
 async def test_patching_rag_settings_with_an_invalid_value_returns_400() -> None:
@@ -206,10 +228,72 @@ async def test_patching_rag_settings_with_an_invalid_value_returns_400() -> None
     headers = {"Authorization": f"Bearer {admin_token}"}
 
     response = client.patch(
-        "/api/v1/admin/rag-settings", json={"llm_provider": "made-up"}, headers=headers
+        "/api/v1/admin/rag-settings", json={"search_type": "made-up"}, headers=headers
     )
 
     assert response.status_code == 400
+
+
+async def test_patching_rag_settings_rejects_null_for_a_non_nullable_field() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-nonnull@example.com")
+    await _promote_to_admin("admin-nonnull@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    response = client.patch(
+        "/api/v1/admin/rag-settings", json={"search_type": None}, headers=headers
+    )
+
+    assert response.status_code == 400
+
+
+async def test_normal_user_cannot_access_rebuild_index() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    token = _register_and_login(client, "normal-rebuild-user@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert client.get("/api/v1/admin/rag-settings/rebuild-index", headers=headers).status_code == 403
+    assert client.post("/api/v1/admin/rag-settings/rebuild-index", headers=headers).status_code == 403
+
+
+async def test_admin_can_start_and_check_rebuild_index_status() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-rebuild@example.com")
+    await _promote_to_admin("admin-rebuild@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    idle_response = client.get("/api/v1/admin/rag-settings/rebuild-index", headers=headers)
+    assert idle_response.status_code == 200
+    assert idle_response.json()["data"]["status"] == "idle"
+
+    start_response = client.post("/api/v1/admin/rag-settings/rebuild-index", headers=headers)
+    assert start_response.status_code == 200
+    started = start_response.json()["data"]
+    assert started["status"] == "running"
+    # No documents exist for this admin's workspace, so the job has nothing
+    # to process - just confirm the job actually started.
+    assert started["total"] == 0
+    assert started["started_at"] is not None
+
+
+async def test_admin_cannot_start_a_second_rebuild_while_one_is_running() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-rebuild-concurrent@example.com")
+    await _promote_to_admin("admin-rebuild-concurrent@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    import app.services.reindex as reindex_module
+
+    reindex_module._job["status"] = "running"
+    try:
+        response = client.post("/api/v1/admin/rag-settings/rebuild-index", headers=headers)
+        assert response.status_code == 409
+    finally:
+        reindex_module._job["status"] = "idle"
 
 
 async def test_any_authenticated_user_can_read_the_role_catalog_but_not_mutate_it() -> None:

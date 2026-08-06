@@ -5,7 +5,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import app.services.chunking as chunking_module
-from app.core.config import Settings
 from app.services.chunking import get_chunker
 from app.services.chunking.char import CharChunker
 from app.services.chunking.semantic import SemanticChunker, _detect_sections
@@ -17,8 +16,8 @@ def _pages(text: str, page: int = 1) -> list[PageText]:
 
 
 async def test_char_chunker_splits_with_overlap() -> None:
-    settings = Settings(chunk_size=4, chunk_overlap=2)
-    with patch("app.services.chunking.char.get_settings", return_value=settings):
+    settings = MagicMock(chunk_size=4, chunk_overlap=2)
+    with patch("app.services.chunking.char.get_runtime_settings", return_value=settings):
         chunks = await CharChunker().chunk(_pages("abcdefghij"))
 
     assert [c.text for c in chunks] == ["abcd", "cdef", "efgh", "ghij"]
@@ -26,25 +25,25 @@ async def test_char_chunker_splits_with_overlap() -> None:
 
 
 async def test_char_chunker_empty_input_returns_no_chunks() -> None:
-    settings = Settings(chunk_size=10, chunk_overlap=2)
-    with patch("app.services.chunking.char.get_settings", return_value=settings):
+    settings = MagicMock(chunk_size=10, chunk_overlap=2)
+    with patch("app.services.chunking.char.get_runtime_settings", return_value=settings):
         chunks = await CharChunker().chunk(_pages("   "))
 
     assert chunks == []
 
 
 async def test_char_chunker_shorter_than_chunk_size_returns_single_chunk() -> None:
-    settings = Settings(chunk_size=100, chunk_overlap=10)
-    with patch("app.services.chunking.char.get_settings", return_value=settings):
+    settings = MagicMock(chunk_size=100, chunk_overlap=10)
+    with patch("app.services.chunking.char.get_runtime_settings", return_value=settings):
         chunks = await CharChunker().chunk(_pages("short"))
 
     assert [c.text for c in chunks] == ["short"]
 
 
 async def test_char_chunker_attributes_chunks_to_their_source_page() -> None:
-    settings = Settings(chunk_size=8, chunk_overlap=0)
+    settings = MagicMock(chunk_size=8, chunk_overlap=0)
     pages = [PageText(page=1, text="a" * 10), PageText(page=2, text="b" * 10)]
-    with patch("app.services.chunking.char.get_settings", return_value=settings):
+    with patch("app.services.chunking.char.get_runtime_settings", return_value=settings):
         chunks = await CharChunker().chunk(pages)
 
     assert chunks[0].page == 1
@@ -83,10 +82,10 @@ async def test_semantic_chunker_groups_similar_sentences_and_splits_on_topic_cha
 
     fake_embeddings = MagicMock()
     fake_embeddings.embed = fake_embed
-    settings = Settings(semantic_chunk_similarity_threshold=0.5, chunk_size=1000)
+    settings = MagicMock(semantic_similarity_threshold=0.5, chunk_size=1000)
 
     with (
-        patch("app.services.chunking.semantic.get_settings", return_value=settings),
+        patch("app.services.chunking.semantic.get_runtime_settings", return_value=settings),
         patch("app.services.chunking.semantic.get_embeddings", return_value=fake_embeddings),
     ):
         chunks = await SemanticChunker().chunk(_pages(text))
@@ -110,10 +109,10 @@ async def test_semantic_chunker_splits_within_a_section_on_similarity_drop() -> 
 
     fake_embeddings = MagicMock()
     fake_embeddings.embed = fake_embed
-    settings = Settings(semantic_chunk_similarity_threshold=0.5, chunk_size=1000)
+    settings = MagicMock(semantic_similarity_threshold=0.5, chunk_size=1000)
 
     with (
-        patch("app.services.chunking.semantic.get_settings", return_value=settings),
+        patch("app.services.chunking.semantic.get_runtime_settings", return_value=settings),
         patch("app.services.chunking.semantic.get_embeddings", return_value=fake_embeddings),
     ):
         chunks = await SemanticChunker().chunk(_pages(text))
@@ -134,10 +133,10 @@ async def test_semantic_chunker_attributes_chunks_across_a_page_break() -> None:
 
     fake_embeddings = MagicMock()
     fake_embeddings.embed = fake_embed
-    settings = Settings(semantic_chunk_similarity_threshold=0.5, chunk_size=1000)
+    settings = MagicMock(semantic_similarity_threshold=0.5, chunk_size=1000)
 
     with (
-        patch("app.services.chunking.semantic.get_settings", return_value=settings),
+        patch("app.services.chunking.semantic.get_runtime_settings", return_value=settings),
         patch("app.services.chunking.semantic.get_embeddings", return_value=fake_embeddings),
     ):
         chunks = await SemanticChunker().chunk(pages)
@@ -148,10 +147,10 @@ async def test_semantic_chunker_attributes_chunks_across_a_page_break() -> None:
 
 
 async def test_semantic_chunker_empty_input_returns_no_chunks() -> None:
-    settings = Settings(semantic_chunk_similarity_threshold=0.5, chunk_size=1000)
+    settings = MagicMock(semantic_similarity_threshold=0.5, chunk_size=1000)
 
     with (
-        patch("app.services.chunking.semantic.get_settings", return_value=settings),
+        patch("app.services.chunking.semantic.get_runtime_settings", return_value=settings),
         patch("app.services.chunking.semantic.get_embeddings", return_value=MagicMock()),
     ):
         chunks = await SemanticChunker().chunk(_pages("   "))

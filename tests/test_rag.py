@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from app.core.config import get_settings
 from app.db.models import Message
 from app.services.rag import (
     _CLASSIFY_AND_REWRITE_SYSTEM_PROMPT,
@@ -14,6 +13,44 @@ from app.services.rag import (
     stream_chat_response,
 )
 from app.services.rag_retrieval import Intent
+from app.services.rag_settings import RuntimeRagConfig
+
+
+def _fake_runtime(**overrides: object) -> RuntimeRagConfig:
+    defaults: dict[str, object] = {
+        "pipeline_id": "pipeline-1",
+        "index_config_id": "index-config-1",
+        "llm_provider": "ollama",
+        "llm_model": "llama3.2",
+        "llm_temperature": 0.7,
+        "llm_top_p": 1.0,
+        "llm_max_tokens": None,
+        "system_prompt": None,
+        "response_format": "markdown",
+        "enable_streaming": True,
+        "enable_citations": True,
+        "rag_top_k": 5,
+        "rag_candidate_pool_size": 40,
+        "rag_similarity_threshold": 0.0,
+        "search_type": "auto",
+        "hybrid_alpha": 0.5,
+        "reranker_provider": "cross_encoder",
+        "reranker_model": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        "enable_query_rewrite": True,
+        "rewrite_prompt": None,
+        "enable_context_compression": True,
+        "compression_prompt": None,
+        "enable_multi_query": False,
+        "multi_query_count": 3,
+        "chunking_strategy": "char",
+        "chunk_size": 1000,
+        "chunk_overlap": 200,
+        "semantic_similarity_threshold": 0.6,
+        "embedding_provider": "ollama",
+        "embedding_model": "mxbai-embed-large",
+    }
+    defaults.update(overrides)
+    return RuntimeRagConfig(**defaults)  # type: ignore[arg-type]
 
 
 def _classify_reply(intent: str, query: str, entities: str = "") -> str:
@@ -35,7 +72,7 @@ async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -
     fake_reranker = MagicMock()
     fake_reranker.rerank = AsyncMock(side_effect=lambda query, candidates: candidates)
 
-    async def fake_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def fake_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
         system_content = messages[0]["content"]
         if system_content == _CLASSIFY_AND_REWRITE_SYSTEM_PROMPT:
             yield _classify_reply("general", "What experience does Karan have?")
@@ -54,16 +91,14 @@ async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -
     history = [
         Message(id="m1", conversation_id="c1", role="user", content="hi", created_at=None)
     ]
+    runtime = _fake_runtime()
 
     with (
         patch("app.services.rag.get_embeddings", return_value=fake_embeddings),
         patch("app.services.rag_retrieval.get_vector_store", return_value=fake_vector_store),
         patch("app.services.rag.get_reranker", return_value=fake_reranker),
         patch("app.services.rag.get_llm_provider", return_value=fake_llm),
-        patch(
-            "app.services.rag.get_runtime_settings",
-            return_value=MagicMock(llm_provider="ollama", llm_model="llama3.2"),
-        ),
+        patch("app.services.rag.get_runtime_settings", return_value=runtime),
     ):
         results = [
             chunk
@@ -80,7 +115,7 @@ async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -
     assert result.llm_provider == "ollama"
     assert result.llm_model == "llama3.2"
 
-    pool_size = get_settings().rag_candidate_pool_size
+    pool_size = runtime.rag_candidate_pool_size
     fake_embeddings.embed.assert_awaited_once_with("What experience does Karan have?")
     fake_vector_store.search.assert_awaited_once_with(
         "workspace-1", "conversation-1", [0.1, 0.2], pool_size
@@ -106,7 +141,7 @@ async def test_stream_chat_response_uses_rewritten_query_for_retrieval_but_origi
 
     captured_final_messages: list[dict[str, str]] = []
 
-    async def fake_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def fake_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
         system_content = messages[0]["content"]
         if system_content == _CLASSIFY_AND_REWRITE_SYSTEM_PROMPT:
             yield _classify_reply("general", "rewritten standalone query")
@@ -118,16 +153,14 @@ async def test_stream_chat_response_uses_rewritten_query_for_retrieval_but_origi
 
     fake_llm = MagicMock()
     fake_llm.stream_generate = fake_stream
+    runtime = _fake_runtime()
 
     with (
         patch("app.services.rag.get_embeddings", return_value=fake_embeddings),
         patch("app.services.rag_retrieval.get_vector_store", return_value=fake_vector_store),
         patch("app.services.rag.get_reranker", return_value=fake_reranker),
         patch("app.services.rag.get_llm_provider", return_value=fake_llm),
-        patch(
-            "app.services.rag.get_runtime_settings",
-            return_value=MagicMock(llm_provider="ollama", llm_model="llama3.2"),
-        ),
+        patch("app.services.rag.get_runtime_settings", return_value=runtime),
     ):
         async for _ in stream_chat_response("workspace-1", "conversation-1", "original question", []):
             pass
@@ -137,7 +170,7 @@ async def test_stream_chat_response_uses_rewritten_query_for_retrieval_but_origi
         "workspace-1",
         "conversation-1",
         "rewritten standalone query",
-        get_settings().rag_candidate_pool_size,
+        runtime.rag_candidate_pool_size,
     )
     assert captured_final_messages[-1] == {"role": "user", "content": "original question"}
 
@@ -153,7 +186,7 @@ async def test_stream_chat_response_skips_retrieval_entirely_for_translation_int
     fake_reranker = MagicMock()
     fake_reranker.rerank = AsyncMock()
 
-    async def fake_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def fake_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
         system_content = messages[0]["content"]
         if system_content == _CLASSIFY_AND_REWRITE_SYSTEM_PROMPT:
             yield _classify_reply("translation", "translate 'thank you' to French")
@@ -169,10 +202,7 @@ async def test_stream_chat_response_skips_retrieval_entirely_for_translation_int
         patch("app.services.rag_retrieval.get_vector_store", return_value=fake_vector_store),
         patch("app.services.rag.get_reranker", return_value=fake_reranker),
         patch("app.services.rag.get_llm_provider", return_value=fake_llm),
-        patch(
-            "app.services.rag.get_runtime_settings",
-            return_value=MagicMock(llm_provider="ollama", llm_model="llama3.2"),
-        ),
+        patch("app.services.rag.get_runtime_settings", return_value=_fake_runtime()),
     ):
         results = [
             chunk
@@ -190,7 +220,7 @@ async def test_stream_chat_response_skips_retrieval_entirely_for_translation_int
 
 
 async def test_classify_and_rewrite_falls_back_to_general_on_failure() -> None:
-    async def failing_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def failing_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
         raise RuntimeError("llm unreachable")
         yield  # pragma: no cover - unreachable, keeps this an async generator
 
@@ -198,7 +228,7 @@ async def test_classify_and_rewrite_falls_back_to_general_on_failure() -> None:
     fake_llm.stream_generate = failing_stream
 
     with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
-        result = await _classify_and_rewrite("original question", [])
+        result = await _classify_and_rewrite("original question", [], _fake_runtime())
 
     assert result.query == "original question"
     assert result.intent == Intent.GENERAL
@@ -206,28 +236,28 @@ async def test_classify_and_rewrite_falls_back_to_general_on_failure() -> None:
 
 
 async def test_classify_and_rewrite_falls_back_to_general_on_unparseable_output() -> None:
-    async def garbled_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def garbled_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
         yield "not the expected format at all"
 
     fake_llm = MagicMock()
     fake_llm.stream_generate = garbled_stream
 
     with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
-        result = await _classify_and_rewrite("original question", [])
+        result = await _classify_and_rewrite("original question", [], _fake_runtime())
 
     assert result.query == "original question"
     assert result.intent == Intent.GENERAL
 
 
 async def test_classify_and_rewrite_parses_intent_and_entities() -> None:
-    async def fake_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def fake_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
         yield _classify_reply("comparison", "compare Plan A and Plan B", entities="Plan A, Plan B")
 
     fake_llm = MagicMock()
     fake_llm.stream_generate = fake_stream
 
     with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
-        result = await _classify_and_rewrite("how do Plan A and Plan B differ?", [])
+        result = await _classify_and_rewrite("how do Plan A and Plan B differ?", [], _fake_runtime())
 
     assert result.query == "compare Plan A and Plan B"
     assert result.intent == Intent.COMPARISON
@@ -235,23 +265,43 @@ async def test_classify_and_rewrite_parses_intent_and_entities() -> None:
 
 
 async def test_classify_and_rewrite_falls_back_to_general_for_unknown_intent_value() -> None:
-    async def fake_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def fake_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
         yield _classify_reply("made-up-intent", "some query")
 
     fake_llm = MagicMock()
     fake_llm.stream_generate = fake_stream
 
     with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
-        result = await _classify_and_rewrite("original question", [])
+        result = await _classify_and_rewrite("original question", [], _fake_runtime())
 
     assert result.intent == Intent.GENERAL
     assert result.query == "some query"
 
 
+async def test_classify_and_rewrite_uses_original_query_when_rewrite_is_disabled() -> None:
+    """Tension #2: disabling query rewrite doesn't skip the LLM call (intent
+    classification is still load-bearing) - it only discards the rewritten
+    query text."""
+
+    async def fake_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
+        yield _classify_reply("comparison", "a very different rewritten query", entities="A, B")
+
+    fake_llm = MagicMock()
+    fake_llm.stream_generate = fake_stream
+    runtime = _fake_runtime(enable_query_rewrite=False)
+
+    with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
+        result = await _classify_and_rewrite("original question", [], runtime)
+
+    assert result.query == "original question"
+    assert result.intent == Intent.COMPARISON
+    assert result.entities == ["A", "B"]
+
+
 async def test_compress_context_falls_back_to_raw_chunks_on_failure() -> None:
     chunks = [{"filename": "a.pdf", "text": "some content"}]
 
-    async def failing_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def failing_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
         raise RuntimeError("llm unreachable")
         yield  # pragma: no cover
 
@@ -259,7 +309,7 @@ async def test_compress_context_falls_back_to_raw_chunks_on_failure() -> None:
     fake_llm.stream_generate = failing_stream
 
     with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
-        context = await _compress_context("question", chunks)
+        context = await _compress_context("question", chunks, _fake_runtime())
 
     assert context == "[a.pdf] some content"
 
@@ -267,25 +317,36 @@ async def test_compress_context_falls_back_to_raw_chunks_on_failure() -> None:
 async def test_compress_context_falls_back_to_raw_chunks_on_empty_output() -> None:
     chunks = [{"filename": "a.pdf", "text": "some content"}]
 
-    async def empty_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def empty_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
         yield ""
 
     fake_llm = MagicMock()
     fake_llm.stream_generate = empty_stream
 
     with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
-        context = await _compress_context("question", chunks)
+        context = await _compress_context("question", chunks, _fake_runtime())
 
     assert context == "[a.pdf] some content"
 
 
 async def test_compress_context_returns_empty_string_for_no_chunks() -> None:
-    context = await _compress_context("question", [])
+    context = await _compress_context("question", [], _fake_runtime())
     assert context == ""
 
 
+async def test_compress_context_uses_raw_chunks_when_compression_is_disabled() -> None:
+    chunks = [{"filename": "a.pdf", "text": "some content"}]
+    fake_llm = MagicMock()
+    fake_llm.stream_generate = MagicMock(side_effect=AssertionError("should not be called"))
+
+    with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
+        context = await _compress_context("question", chunks, _fake_runtime(enable_context_compression=False))
+
+    assert context == "[a.pdf] some content"
+
+
 async def test_generate_conversation_title_keeps_only_the_first_sentence() -> None:
-    async def fake_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def fake_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
         assert messages[0]["role"] == "system"
         yield '"Python experience overview. '
         yield 'This second sentence should be dropped."'
@@ -293,20 +354,26 @@ async def test_generate_conversation_title_keeps_only_the_first_sentence() -> No
     fake_llm = MagicMock()
     fake_llm.stream_generate = fake_stream
 
-    with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
+    with (
+        patch("app.services.rag.get_llm_provider", return_value=fake_llm),
+        patch("app.services.rag.get_runtime_settings", return_value=_fake_runtime()),
+    ):
         title = await generate_conversation_title("What experience?", "Karan has 5 years.")
 
     assert title == "Python experience overview."
 
 
 async def test_generate_conversation_title_hard_caps_length_with_no_sentence_break() -> None:
-    async def fake_stream(messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def fake_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
         yield "x" * 200
 
     fake_llm = MagicMock()
     fake_llm.stream_generate = fake_stream
 
-    with patch("app.services.rag.get_llm_provider", return_value=fake_llm):
+    with (
+        patch("app.services.rag.get_llm_provider", return_value=fake_llm),
+        patch("app.services.rag.get_runtime_settings", return_value=_fake_runtime()),
+    ):
         title = await generate_conversation_title("q", "a")
 
     assert len(title) == 120

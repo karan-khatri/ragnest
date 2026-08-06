@@ -44,19 +44,64 @@ class AdminWorkspaceResponse(BaseModel):
     created_at: datetime
 
 
-class RagSettingsResponse(BaseModel):
-    """llm_provider: 'ollama' | 'grok'. chunking_strategy: 'char' | 'semantic'.
-    embedding_provider: 'ollama' | 'sentence_transformers'. reranker_provider:
-    'cross_encoder' | 'none'. Model name fields are free text."""
+class ModelProviderResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
+    id: str
+    kind: str  # "llm" | "embedding" | "reranker"
+    provider: str
+    model_name: str
+    display_name: str | None
+    is_active: bool
+
+
+class RagSettingsResponse(BaseModel):
+    """A flattened, resolved view of the currently active Pipeline - see
+    services/rag_settings.py's RuntimeRagConfig/PipelineDetail for where
+    each field actually lives (GenerationConfig/RetrievalConfig/IndexConfig,
+    joined through their ModelProvider/PromptTemplate references).
+    chunking_strategy: 'char' | 'semantic'. search_type: 'auto' | 'dense' |
+    'bm25' | 'hybrid'. response_format: 'markdown' | 'json'."""
+
+    pipeline_id: str
+    pipeline_name: str
+    pipeline_version: int
+
+    # Generation
+    llm_provider_id: str
     llm_provider: str
     llm_model: str
+    llm_temperature: float
+    llm_top_p: float
+    llm_max_tokens: int | None
+    system_prompt: str | None
+    response_format: str
+    enable_streaming: bool
+    enable_citations: bool
+
+    # Retrieval
+    rag_top_k: int
+    rag_candidate_pool_size: int
+    rag_similarity_threshold: float
+    search_type: str
+    hybrid_alpha: float
+    reranker_provider_id: str | None
+    reranker_provider: str | None
+    reranker_model: str | None
+    enable_query_rewrite: bool
+    enable_context_compression: bool
+    enable_multi_query: bool
+    multi_query_count: int
+
+    # Indexing
     chunking_strategy: str
+    chunk_size: int
+    chunk_overlap: int
+    semantic_similarity_threshold: float
+    embedding_provider_id: str
     embedding_provider: str
-    ollama_embedding_model: str
-    st_embedding_model: str
-    reranker_provider: str
-    rag_reranker_model: str
+    embedding_model: str
+
     updated_at: datetime
     updated_by: str | None
     warning: str | None = None
@@ -98,11 +143,42 @@ class UpdateRolePermissionRequest(BaseModel):
 
 
 class UpdateRagSettingsRequest(BaseModel):
-    llm_provider: str | None = None
-    llm_model: str | None = None
+    """All-optional PATCH - each provided field is routed to whichever
+    config category owns it (see services/rag_settings.py's _GENERATION_
+    FIELDS/_RETRIEVAL_FIELDS/_INDEX_FIELDS) and inserts a new versioned row
+    for that category only; untouched categories are reused unchanged."""
+
+    # Generation
+    llm_provider_id: str | None = None
+    temperature: float | None = None
+    top_p: float | None = None
+    max_tokens: int | None = None
+    response_format: str | None = None
+    enable_streaming: bool | None = None
+    enable_citations: bool | None = None
+    # Retrieval
+    top_k: int | None = None
+    candidate_pool_size: int | None = None
+    similarity_threshold: float | None = None
+    search_type: str | None = None
+    hybrid_alpha: float | None = None
+    reranker_provider_id: str | None = None
+    enable_query_rewrite: bool | None = None
+    enable_context_compression: bool | None = None
+    enable_multi_query: bool | None = None
+    multi_query_count: int | None = None
+    # Indexing
     chunking_strategy: str | None = None
-    embedding_provider: str | None = None
-    ollama_embedding_model: str | None = None
-    st_embedding_model: str | None = None
-    reranker_provider: str | None = None
-    rag_reranker_model: str | None = None
+    chunk_size: int | None = None
+    chunk_overlap: int | None = None
+    semantic_similarity_threshold: float | None = None
+    embedding_provider_id: str | None = None
+
+
+class RebuildIndexStatusResponse(BaseModel):
+    status: str  # "idle" | "running" | "completed"
+    total: int
+    processed: int
+    failed: int
+    started_at: datetime | None
+    finished_at: datetime | None

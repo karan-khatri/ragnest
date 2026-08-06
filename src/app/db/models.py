@@ -8,6 +8,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -90,6 +91,26 @@ class Document(Base):
     conversation_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # NULL means "not part of a curated Knowledge Base" - existing
+    # workspace-shared/conversation-private uploads keep working exactly as
+    # today; attaching to a KnowledgeBase is an opt-in upgrade, not forced.
+    knowledge_base_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("knowledge_bases.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # Traceability: exactly which chunking/embedding recipe produced this
+    # document's current vectors - see IndexConfig's docstring. RESTRICT
+    # (not SET NULL/CASCADE) because losing this link defeats the point of
+    # having it; IndexConfig rows are never deleted, only superseded.
+    index_config_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("index_configs.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    # Denormalized convenience: which Pipeline was platform-active at ingest
+    # time, for correlation - not required for the reindex-tracking use case
+    # (that's index_config_id), so nullable and SET NULL is fine if the
+    # referenced Pipeline is ever removed.
+    pipeline_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("pipelines.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     s3_key: Mapped[str] = mapped_column(String(512), nullable=False)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
@@ -115,10 +136,19 @@ class Conversation(Base):
     workspace_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    # Which Assistant (workspace-scoped binding to a Pipeline/KBs/prompts)
+    # this conversation runs through - nullable for now (one default
+    # Assistant per workspace covers today's single-assistant product; a
+    # NULL falls back to the workspace's default Assistant at resolve time
+    # rather than requiring a backfill-and-lock-in). See Assistant's
+    # docstring and docs/DECISIONS.md.
+    assistant_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("assistants.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # The model this conversation currently uses for new replies - nullable
-    # means "use the platform default from RagRuntimeSettings". Changeable
-    # mid-conversation via PATCH /conversations/{id}; see services/rag.py.
+    # means "use the active Pipeline's default". Changeable mid-conversation
+    # via PATCH /conversations/{id}; see services/rag.py.
     llm_provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
     llm_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -147,28 +177,309 @@ class Message(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
-class RagRuntimeSettings(Base):
-    """Single-row table (id is always "default") holding the currently active
-    LLM/chunking/embedding/reranker choices - overridable at runtime by an
-    admin via /admin/rag-settings, without restarting the app. See
-    app/services/rag_settings.py and docs/DECISIONS.md."""
+class ModelProvider(Base):
+    """A usable (kind, provider, model) combination - the generic, additive
+    replacement for provider-specific columns like ollama_embedding_model/
+    st_embedding_model. Adding a new vendor (OpenAI, Voyage, Jina, Cohere,
+    ...) is a new row, never a migration. Platform-wide (no workspace_id) -
+    a shared catalog every workspace's Pipelines draw from, managed via the
+    same platform.rag_settings.manage permission that already gates
+    /admin/rag-settings today.
 
-    __tablename__ = "rag_runtime_settings"
+    secret_env_var names the environment variable holding the API key (e.g.
+    "GROK_API_KEY") - the key itself never enters the DB, preserving this
+    project's existing secrets-stay-in-env posture (see core/config.py).
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default="default")
-    llm_provider: Mapped[str] = mapped_column(String(50), nullable=False)
-    llm_model: Mapped[str] = mapped_column(String(255), nullable=False)
-    chunking_strategy: Mapped[str] = mapped_column(String(50), nullable=False)
-    embedding_provider: Mapped[str] = mapped_column(String(50), nullable=False)
-    ollama_embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
-    st_embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
-    reranker_provider: Mapped[str] = mapped_column(String(50), nullable=False)
-    rag_reranker_model: Mapped[str] = mapped_column(String(255), nullable=False)
-    updated_by: Mapped[str | None] = mapped_column(
+    Rows are soft-retired (is_active=False), never deleted - historical
+    GenerationConfig/RetrievalConfig/IndexConfig rows keep a hard FK
+    reference (ondelete=RESTRICT) to whichever provider they were created
+    with, for traceability, so a provider can't be dropped out from under
+    them."""
+
+    __tablename__ = "model_providers"
+    __table_args__ = (
+        CheckConstraint("kind IN ('llm', 'embedding', 'reranker')", name="ck_model_provider_kind"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(50), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    base_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    secret_env_var: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class PromptCollection(Base):
+    """A named, workspace-owned group of PromptTemplate rows (e.g. "Customer
+    Support", "Developer") - purely an organizational/UI grouping layer.
+    Versioning lives on the individual templates, not the collection."""
+
+    __tablename__ = "prompt_collections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_by: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+
+
+class PromptTemplate(Base):
+    """A single versioned prompt. Editing a prompt in the UI inserts a new
+    row (new `version`) rather than mutating one in place - the same
+    append-only principle as GenerationConfig/RetrievalConfig/IndexConfig
+    below, and what "prompt versioning" concretely means at the data layer.
+    A GenerationConfig/RetrievalConfig pins one specific template *row* (one
+    exact version), not "whichever is currently active" - see their
+    docstrings."""
+
+    __tablename__ = "prompt_templates"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('system', 'rewrite', 'compression', 'classification', 'citation')",
+            name="ck_prompt_template_role",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    collection_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("prompt_collections.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class GenerationConfig(Base):
+    """Everything about how an answer is produced from already-retrieved
+    context: sampling params, output shape, streaming/citations behavior.
+    Platform-wide, versioned by insertion (see Pipeline's docstring) - saving
+    a change from the General/Generation tabs inserts a new row, never
+    UPDATEs an existing one."""
+
+    __tablename__ = "generation_configs"
+    __table_args__ = (
+        CheckConstraint("response_format IN ('markdown', 'json')", name="ck_generation_config_format"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    llm_provider_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("model_providers.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    temperature: Mapped[float] = mapped_column(Float, nullable=False, default=0.7)
+    top_p: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    max_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # NULL = fall back to the hardcoded _SYSTEM_PROMPT_TEMPLATE in
+    # services/rag.py. SET NULL (not RESTRICT) if the referenced template is
+    # ever deleted - falling back gracefully beats blocking the deletion.
+    system_prompt_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("prompt_templates.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    response_format: Mapped[str] = mapped_column(String(20), nullable=False, default="markdown")
+    enable_streaming: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    enable_citations: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class RetrievalConfig(Base):
+    """Everything about how candidates are found and narrowed before
+    generation: fusion strategy, reranking, query transformation. Platform-
+    wide, versioned by insertion - see GenerationConfig's docstring."""
+
+    __tablename__ = "retrieval_configs"
+    __table_args__ = (
+        CheckConstraint(
+            "search_type IN ('auto', 'dense', 'bm25', 'hybrid')", name="ck_retrieval_config_search_type"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    top_k: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    candidate_pool_size: Mapped[int] = mapped_column(Integer, nullable=False, default=40)
+    similarity_threshold: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    search_type: Mapped[str] = mapped_column(String(20), nullable=False, default="auto")
+    hybrid_alpha: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+    # NULL = reranking disabled - deliberately no separate enable flag (see
+    # ModelProvider's docstring for the "null already means off" reasoning
+    # applied here, same as reranker_provider="none" did in the old schema).
+    reranker_provider_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("model_providers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    enable_query_rewrite: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    rewrite_prompt_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("prompt_templates.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    enable_context_compression: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    compression_prompt_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("prompt_templates.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    enable_multi_query: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    multi_query_count: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class IndexConfig(Base):
+    """Everything about how a document becomes vectors: chunking + embedding
+    choice. The one config category that invalidates already-indexed
+    documents when changed - see Document.index_config_id, which snapshots
+    exactly which IndexConfig version produced a given document's vectors.
+    Platform-wide, versioned by insertion, same as the other configs -
+    changing embedding/chunking settings inserts a new row; existing
+    documents keep pointing at whichever row was active when they were
+    ingested until Rebuild Index reprocesses them."""
+
+    __tablename__ = "index_configs"
+    __table_args__ = (
+        CheckConstraint("chunking_strategy IN ('char', 'semantic')", name="ck_index_config_chunking"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    chunking_strategy: Mapped[str] = mapped_column(String(20), nullable=False, default="char")
+    chunk_size: Mapped[int] = mapped_column(Integer, nullable=False, default=1000)
+    chunk_overlap: Mapped[int] = mapped_column(Integer, nullable=False, default=200)
+    semantic_similarity_threshold: Mapped[float] = mapped_column(Float, nullable=False, default=0.6)
+    embedding_provider_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("model_providers.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class Pipeline(Base):
+    """The composition root: a named, versioned pointer to exactly one
+    GenerationConfig + one RetrievalConfig + one IndexConfig. "Pipeline V1 /
+    V2 / V3" is literally rows in this table, not a version number bolted
+    onto a mutable settings row. Platform-wide (no workspace_id) - a shared
+    catalog; which Pipeline is active for a given workspace is decided by
+    that workspace's Assistant(s), not by this table.
+
+    Saving settings from the UI always inserts new rows (a new *_config row
+    for whichever category changed, reusing the FK for whichever didn't,
+    plus a new Pipeline row) rather than mutating in place - this is what
+    makes rollback ("point is_active at an older row"), A/B comparison, and
+    document-to-config traceability fall out for free instead of requiring
+    separate audit-log machinery. is_active marks the platform-default
+    pipeline for workspaces/assistants that haven't been pointed elsewhere;
+    once multiple Assistants exist, most callers resolve their own
+    Assistant's active_pipeline_id instead of this flag."""
+
+    __tablename__ = "pipelines"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    generation_config_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("generation_configs.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    retrieval_config_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("retrieval_configs.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    index_config_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("index_configs.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class KnowledgeBase(Base):
+    """A named, workspace-owned collection of Documents, attachable to one or
+    more Assistants (see AssistantKnowledgeBase) - the first-class "Support
+    KB" / "Documentation KB" concept. Documents with knowledge_base_id=NULL
+    remain workspace-shared/conversation-private uploads exactly as before;
+    KBs are an opt-in curation layer on top, not a replacement."""
+
+    __tablename__ = "knowledge_bases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class Assistant(Base):
+    """A workspace-scoped *binding* record, not a container: it references
+    (never owns) exactly one active Pipeline and, optionally, one
+    PromptCollection, plus N KnowledgeBases via AssistantKnowledgeBase. It's
+    the entry point Conversation.assistant_id resolves against to decide
+    behavior - see docs/DECISIONS.md for why Assistant and Pipeline are
+    peers (Pipeline = one retrieve-then-generate composition; a future
+    AgentWorkflow = an orchestration of steps, each invoking a Pipeline or a
+    Tool) rather than Pipeline being nested inside Assistant.
+
+    is_default marks the one Assistant every workspace gets automatically
+    (mirroring create_personal_workspace()'s auto-creation of a workspace on
+    registration, one layer down) - today's single-assistant product always
+    resolves to this row; multi-assistant creation is a future UI, not built
+    in this pass."""
+
+    __tablename__ = "assistants"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    active_pipeline_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("pipelines.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    prompt_collection_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("prompt_collections.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class AssistantKnowledgeBase(Base):
+    """Many-to-many: an Assistant attaches N KnowledgeBases, a KnowledgeBase
+    is attachable by N Assistants - same join-table shape as
+    WorkspaceMembershipRole above."""
+
+    __tablename__ = "assistant_knowledge_bases"
+
+    assistant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("assistants.id", ondelete="CASCADE"), primary_key=True
+    )
+    knowledge_base_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True, index=True
     )
 
 

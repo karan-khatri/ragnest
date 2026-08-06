@@ -4,7 +4,6 @@ import re
 
 import pysbd
 
-from app.core.config import get_settings
 from app.core.logging import get_rag_pipeline_logger
 from app.services.chunking.base import (
     Chunk,
@@ -14,6 +13,7 @@ from app.services.chunking.base import (
 )
 from app.services.embeddings import get_embeddings
 from app.services.pdf_extraction import PageText
+from app.services.rag_settings import get_runtime_settings
 
 logger = get_rag_pipeline_logger()
 
@@ -138,7 +138,7 @@ class SemanticChunker(ChunkingStrategy):
         self._segmenter = pysbd.Segmenter(language="en", clean=False)
 
     async def chunk(self, pages: list[PageText]) -> list[Chunk]:
-        settings = get_settings()
+        settings = get_runtime_settings()
         text, boundaries = join_pages_with_offsets(pages)
         stripped = text.strip()
         if not stripped:
@@ -153,7 +153,7 @@ class SemanticChunker(ChunkingStrategy):
             sentences: list[str] = self._segmenter.segment(body)
             offsets = _sentence_offsets(body, sentences)
             grouped = await _semantic_group(
-                sentences, offsets, settings.semantic_chunk_similarity_threshold, settings.chunk_size
+                sentences, offsets, settings.semantic_similarity_threshold, settings.chunk_size
             )
             for group_text, group_offset in grouped:
                 absolute_offset = leading_trim + body_offset + group_offset

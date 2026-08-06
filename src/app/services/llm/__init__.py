@@ -5,7 +5,30 @@ from app.services.llm.grok import GrokProvider
 from app.services.llm.ollama import OllamaProvider
 from app.services.rag_settings import get_runtime_settings
 
-__all__ = ["LLMProvider", "get_llm_provider"]
+__all__ = ["LLMProvider", "collect_response", "get_llm_provider"]
+
+
+async def collect_response(
+    provider: LLMProvider,
+    messages: list[dict[str, str]],
+    *,
+    temperature: float,
+    top_p: float,
+    max_tokens: int | None,
+) -> str:
+    """Collects a full stream_generate() response into a single string - the
+    shared non-streaming-caller helper for every internal (non-chat-facing)
+    LLM call: query classification/rewriting and context compression
+    (services/rag.py), multi-query variant generation
+    (services/rag_retrieval.py), and title generation. Lives here (not in
+    rag.py, which rag_retrieval.py already can't import without a cycle)
+    since it's a generic LLMProvider utility, not RAG-specific."""
+    text = ""
+    async for piece in provider.stream_generate(
+        messages, temperature=temperature, top_p=top_p, max_tokens=max_tokens
+    ):
+        text += piece
+    return text
 
 # Manual cache keyed by the actual runtime config (not @lru_cache, which
 # would never invalidate) - only reconstructs the provider when an admin has

@@ -26,21 +26,18 @@ async def get_embeddings() -> EmbeddingProvider:
     request for the duration."""
     global _cached_key, _cached_instance
     settings = get_runtime_settings()
-    if settings.embedding_provider == "ollama":
-        key = (settings.embedding_provider, settings.ollama_embedding_model)
-    elif settings.embedding_provider == "sentence_transformers":
-        key = (settings.embedding_provider, settings.st_embedding_model)
-    else:
-        raise ValueError(f"Unsupported embedding provider: {settings.embedding_provider}")
+    key = (settings.embedding_provider, settings.embedding_model)
 
     if key != _cached_key:
         previous_instance = _cached_instance
         if settings.embedding_provider == "ollama":
-            _cached_instance = await asyncio.to_thread(OllamaEmbeddings, settings.ollama_embedding_model)
-        else:
+            _cached_instance = await asyncio.to_thread(OllamaEmbeddings, settings.embedding_model)
+        elif settings.embedding_provider == "sentence_transformers":
             _cached_instance = await asyncio.to_thread(
-                SentenceTransformerEmbeddings, settings.st_embedding_model
+                SentenceTransformerEmbeddings, settings.embedding_model
             )
+        else:
+            raise ValueError(f"Unsupported embedding provider: {settings.embedding_provider}")
         _cached_key = key
         if previous_instance is not None:
             # Otherwise OllamaEmbeddings' open httpx.AsyncClient (a
