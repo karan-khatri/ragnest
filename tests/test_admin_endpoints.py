@@ -248,6 +248,70 @@ async def test_patching_rag_settings_rejects_null_for_a_non_nullable_field() -> 
     assert response.status_code == 400
 
 
+async def test_normal_user_cannot_access_prompt_templates() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    token = _register_and_login(client, "normal-prompt-user@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert client.get("/api/v1/admin/prompt-templates", headers=headers).status_code == 403
+    assert (
+        client.post(
+            "/api/v1/admin/prompt-templates",
+            json={"role": "system", "name": "Test", "content": "Be helpful."},
+            headers=headers,
+        ).status_code
+        == 403
+    )
+
+
+async def test_admin_can_create_and_list_prompt_templates_and_activate_one() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-prompt@example.com")
+    await _promote_to_admin("admin-prompt@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    create_response = client.post(
+        "/api/v1/admin/prompt-templates",
+        json={"role": "system", "name": "Support Assistant", "content": "Be concise and cite sources."},
+        headers=headers,
+    )
+    assert create_response.status_code == 200
+    template = create_response.json()["data"]
+    assert template["version"] == 1
+    assert template["role"] == "system"
+
+    list_response = client.get("/api/v1/admin/prompt-templates?role=system", headers=headers)
+    assert list_response.status_code == 200
+    assert any(t["id"] == template["id"] for t in list_response.json()["data"])
+
+    activate_response = client.patch(
+        "/api/v1/admin/rag-settings",
+        json={"system_prompt_id": template["id"]},
+        headers=headers,
+    )
+    assert activate_response.status_code == 200
+    assert activate_response.json()["data"]["system_prompt"] == "Be concise and cite sources."
+    assert activate_response.json()["data"]["system_prompt_id"] == template["id"]
+
+
+async def test_creating_a_prompt_template_with_an_invalid_role_returns_400() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-prompt-invalid@example.com")
+    await _promote_to_admin("admin-prompt-invalid@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    response = client.post(
+        "/api/v1/admin/prompt-templates",
+        json={"role": "made-up", "name": "Test", "content": "content"},
+        headers=headers,
+    )
+
+    assert response.status_code == 400
+
+
 async def test_normal_user_cannot_access_rebuild_index() -> None:
     await load_runtime_settings()
     client = TestClient(app)

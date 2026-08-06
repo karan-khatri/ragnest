@@ -9,9 +9,11 @@ from app.db.models import User
 from app.schemas.admin import (
     AdminUserResponse,
     AdminWorkspaceResponse,
+    CreatePromptTemplateRequest,
     CreateRoleRequest,
     ModelProviderResponse,
     PermissionResponse,
+    PromptTemplateResponse,
     RagSettingsResponse,
     RebuildIndexStatusResponse,
     RoleChangeAuditResponse,
@@ -42,8 +44,10 @@ from app.services.permissions import (
 )
 from app.services.rag_settings import (
     PipelineDetail,
+    create_prompt_template,
     get_active_pipeline_detail,
     list_model_providers,
+    list_prompt_templates,
     update_runtime_settings,
 )
 from app.services.reindex import get_rebuild_status, start_rebuild_index
@@ -155,6 +159,7 @@ def _to_rag_settings_response(detail: PipelineDetail, warning: str | None = None
         llm_temperature=gen.temperature,
         llm_top_p=gen.top_p,
         llm_max_tokens=gen.max_tokens,
+        system_prompt_id=gen.system_prompt_id,
         system_prompt=detail.system_prompt.content if detail.system_prompt else None,
         response_format=gen.response_format,
         enable_streaming=gen.enable_streaming,
@@ -168,7 +173,11 @@ def _to_rag_settings_response(detail: PipelineDetail, warning: str | None = None
         reranker_provider=detail.reranker_provider.provider if detail.reranker_provider else None,
         reranker_model=detail.reranker_provider.model_name if detail.reranker_provider else None,
         enable_query_rewrite=ret.enable_query_rewrite,
+        rewrite_prompt_id=ret.rewrite_prompt_id,
+        rewrite_prompt=detail.rewrite_prompt.content if detail.rewrite_prompt else None,
         enable_context_compression=ret.enable_context_compression,
+        compression_prompt_id=ret.compression_prompt_id,
+        compression_prompt=detail.compression_prompt.content if detail.compression_prompt else None,
         enable_multi_query=ret.enable_multi_query,
         multi_query_count=ret.multi_query_count,
         chunking_strategy=idx.chunking_strategy,
@@ -247,6 +256,45 @@ async def list_model_providers_endpoint(
     return success_response(
         data=[ModelProviderResponse.model_validate(p) for p in providers],
         message="Model providers retrieved",
+    )
+
+
+@router.get(
+    "/prompt-templates",
+    response_model=APIResponse[list[PromptTemplateResponse]],
+    summary=(
+        "List prompt templates (every version), optionally filtered by role "
+        "(requires platform.rag_settings.manage)"
+    ),
+)
+async def list_prompt_templates_endpoint(
+    role: str | None = None,
+    _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
+) -> APIResponse[list[PromptTemplateResponse]]:
+    templates = await list_prompt_templates(role)
+    return success_response(
+        data=[PromptTemplateResponse.model_validate(t) for t in templates],
+        message="Prompt templates retrieved",
+    )
+
+
+@router.post(
+    "/prompt-templates",
+    response_model=APIResponse[PromptTemplateResponse],
+    summary=(
+        "Create a new prompt template version (requires platform.rag_settings.manage). "
+        "Doesn't activate it - PATCH /admin/rag-settings with its id to do that."
+    ),
+)
+async def create_prompt_template_endpoint(
+    payload: CreatePromptTemplateRequest,
+    admin: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
+) -> APIResponse[PromptTemplateResponse]:
+    template = await create_prompt_template(
+        payload.role, payload.name, payload.content, admin.id
+    )
+    return success_response(
+        data=PromptTemplateResponse.model_validate(template), message="Prompt template created"
     )
 
 

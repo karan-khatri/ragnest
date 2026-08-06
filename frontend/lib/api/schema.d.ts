@@ -443,15 +443,68 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get the currently active LLM/chunking/embedding/reranker configuration (requires platform.rag_settings.manage) */
+        /** Get the currently active AI pipeline configuration (requires platform.rag_settings.manage) */
         get: operations["get_rag_settings_api_v1_admin_rag_settings_get"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** Change the active LLM/chunking/embedding/reranker configuration at runtime, no restart required (requires platform.rag_settings.manage) */
+        /** Change the active AI pipeline configuration at runtime, no restart required (requires platform.rag_settings.manage) */
         patch: operations["patch_rag_settings_api_v1_admin_rag_settings_patch"];
+        trace?: never;
+    };
+    "/api/v1/admin/model-providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List available LLM/embedding/reranker providers, optionally filtered by kind (requires platform.rag_settings.manage) */
+        get: operations["list_model_providers_endpoint_api_v1_admin_model_providers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/prompt-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List prompt templates (every version), optionally filtered by role (requires platform.rag_settings.manage) */
+        get: operations["list_prompt_templates_endpoint_api_v1_admin_prompt_templates_get"];
+        put?: never;
+        /** Create a new prompt template version (requires platform.rag_settings.manage). Doesn't activate it - PATCH /admin/rag-settings with its id to do that. */
+        post: operations["create_prompt_template_endpoint_api_v1_admin_prompt_templates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/rag-settings/rebuild-index": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the current/last index rebuild job's status (requires platform.rag_settings.manage) */
+        get: operations["get_rebuild_index_status_endpoint_api_v1_admin_rag_settings_rebuild_index_get"];
+        put?: never;
+        /** Reprocess every document under the currently active indexing settings (requires platform.rag_settings.manage) */
+        post: operations["start_rebuild_index_endpoint_api_v1_admin_rag_settings_rebuild_index_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/admin/audit-log": {
@@ -672,6 +725,24 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** APIResponse[PromptTemplateResponse] */
+        APIResponse_PromptTemplateResponse_: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            data?: components["schemas"]["PromptTemplateResponse"] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /** APIResponse[RagSettingsResponse] */
         APIResponse_RagSettingsResponse_: {
             /** Success */
@@ -679,6 +750,24 @@ export interface components {
             /** Message */
             message: string;
             data?: components["schemas"]["RagSettingsResponse"] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[RebuildIndexStatusResponse] */
+        APIResponse_RebuildIndexStatusResponse_: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            data?: components["schemas"]["RebuildIndexStatusResponse"] | null;
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
@@ -858,6 +947,25 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** APIResponse[list[ModelProviderResponse]] */
+        APIResponse_list_ModelProviderResponse__: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Data */
+            data?: components["schemas"]["ModelProviderResponse"][] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /** APIResponse[list[PermissionResponse]] */
         APIResponse_list_PermissionResponse__: {
             /** Success */
@@ -885,6 +993,25 @@ export interface components {
             message: string;
             /** Data */
             data?: components["schemas"]["PresignedUpload"][] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[list[PromptTemplateResponse]] */
+        APIResponse_list_PromptTemplateResponse__: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Data */
+            data?: components["schemas"]["PromptTemplateResponse"][] | null;
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
@@ -1097,6 +1224,21 @@ export interface components {
             /** Workspace Id */
             workspace_id: string;
         };
+        /**
+         * CreatePromptTemplateRequest
+         * @description Creating a template is how prompt "editing" works - see
+         *     PromptTemplate's docstring (db/models.py). Point a Pipeline's
+         *     system_prompt_id/rewrite_prompt_id/compression_prompt_id at the
+         *     returned id (via PATCH /admin/rag-settings) to actually activate it.
+         */
+        CreatePromptTemplateRequest: {
+            /** Role */
+            role: string;
+            /** Name */
+            name: string;
+            /** Content */
+            content: string;
+        };
         /** CreateRoleRequest */
         CreateRoleRequest: {
             /** Name */
@@ -1200,6 +1342,21 @@ export interface components {
              */
             created_at: string;
         };
+        /** ModelProviderResponse */
+        ModelProviderResponse: {
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Provider */
+            provider: string;
+            /** Model Name */
+            model_name: string;
+            /** Display Name */
+            display_name: string | null;
+            /** Is Active */
+            is_active: boolean;
+        };
         /** PermissionResponse */
         PermissionResponse: {
             /** Key */
@@ -1227,29 +1384,110 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** PromptTemplateResponse */
+        PromptTemplateResponse: {
+            /** Id */
+            id: string;
+            /** Role */
+            role: string;
+            /** Name */
+            name: string;
+            /** Content */
+            content: string;
+            /** Version */
+            version: number;
+            /** Is Active */
+            is_active: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /**
          * RagSettingsResponse
-         * @description llm_provider: 'ollama' | 'grok'. chunking_strategy: 'char' | 'semantic'.
-         *     embedding_provider: 'ollama' | 'sentence_transformers'. reranker_provider:
-         *     'cross_encoder' | 'none'. Model name fields are free text.
+         * @description A flattened, resolved view of the currently active Pipeline - see
+         *     services/rag_settings.py's RuntimeRagConfig/PipelineDetail for where
+         *     each field actually lives (GenerationConfig/RetrievalConfig/IndexConfig,
+         *     joined through their ModelProvider/PromptTemplate references).
+         *     chunking_strategy: 'char' | 'semantic'. search_type: 'auto' | 'dense' |
+         *     'bm25' | 'hybrid'. response_format: 'markdown' | 'json'.
          */
         RagSettingsResponse: {
+            /** Pipeline Id */
+            pipeline_id: string;
+            /** Pipeline Name */
+            pipeline_name: string;
+            /** Pipeline Version */
+            pipeline_version: number;
+            /** Llm Provider Id */
+            llm_provider_id: string;
             /** Llm Provider */
             llm_provider: string;
             /** Llm Model */
             llm_model: string;
+            /** Llm Temperature */
+            llm_temperature: number;
+            /** Llm Top P */
+            llm_top_p: number;
+            /** Llm Max Tokens */
+            llm_max_tokens: number | null;
+            /** System Prompt Id */
+            system_prompt_id: string | null;
+            /** System Prompt */
+            system_prompt: string | null;
+            /** Response Format */
+            response_format: string;
+            /** Enable Streaming */
+            enable_streaming: boolean;
+            /** Enable Citations */
+            enable_citations: boolean;
+            /** Rag Top K */
+            rag_top_k: number;
+            /** Rag Candidate Pool Size */
+            rag_candidate_pool_size: number;
+            /** Rag Similarity Threshold */
+            rag_similarity_threshold: number;
+            /** Search Type */
+            search_type: string;
+            /** Hybrid Alpha */
+            hybrid_alpha: number;
+            /** Reranker Provider Id */
+            reranker_provider_id: string | null;
+            /** Reranker Provider */
+            reranker_provider: string | null;
+            /** Reranker Model */
+            reranker_model: string | null;
+            /** Enable Query Rewrite */
+            enable_query_rewrite: boolean;
+            /** Rewrite Prompt Id */
+            rewrite_prompt_id: string | null;
+            /** Rewrite Prompt */
+            rewrite_prompt: string | null;
+            /** Enable Context Compression */
+            enable_context_compression: boolean;
+            /** Compression Prompt Id */
+            compression_prompt_id: string | null;
+            /** Compression Prompt */
+            compression_prompt: string | null;
+            /** Enable Multi Query */
+            enable_multi_query: boolean;
+            /** Multi Query Count */
+            multi_query_count: number;
             /** Chunking Strategy */
             chunking_strategy: string;
+            /** Chunk Size */
+            chunk_size: number;
+            /** Chunk Overlap */
+            chunk_overlap: number;
+            /** Semantic Similarity Threshold */
+            semantic_similarity_threshold: number;
+            /** Embedding Provider Id */
+            embedding_provider_id: string;
             /** Embedding Provider */
             embedding_provider: string;
-            /** Ollama Embedding Model */
-            ollama_embedding_model: string;
-            /** St Embedding Model */
-            st_embedding_model: string;
-            /** Reranker Provider */
-            reranker_provider: string;
-            /** Rag Reranker Model */
-            rag_reranker_model: string;
+            /** Embedding Model */
+            embedding_model: string;
             /**
              * Updated At
              * Format: date-time
@@ -1259,6 +1497,21 @@ export interface components {
             updated_by: string | null;
             /** Warning */
             warning?: string | null;
+        };
+        /** RebuildIndexStatusResponse */
+        RebuildIndexStatusResponse: {
+            /** Status */
+            status: string;
+            /** Total */
+            total: number;
+            /** Processed */
+            processed: number;
+            /** Failed */
+            failed: number;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
         };
         /** RefreshRequest */
         RefreshRequest: {
@@ -1343,24 +1596,64 @@ export interface components {
             /** Grant */
             grant: boolean;
         };
-        /** UpdateRagSettingsRequest */
+        /**
+         * UpdateRagSettingsRequest
+         * @description All-optional PATCH - each provided field is routed to whichever
+         *     config category owns it (see services/rag_settings.py's _GENERATION_
+         *     FIELDS/_RETRIEVAL_FIELDS/_INDEX_FIELDS) and inserts a new versioned row
+         *     for that category only; untouched categories are reused unchanged.
+         */
         UpdateRagSettingsRequest: {
-            /** Llm Provider */
-            llm_provider?: string | null;
-            /** Llm Model */
-            llm_model?: string | null;
+            /** Llm Provider Id */
+            llm_provider_id?: string | null;
+            /** Temperature */
+            temperature?: number | null;
+            /** Top P */
+            top_p?: number | null;
+            /** Max Tokens */
+            max_tokens?: number | null;
+            /** System Prompt Id */
+            system_prompt_id?: string | null;
+            /** Response Format */
+            response_format?: string | null;
+            /** Enable Streaming */
+            enable_streaming?: boolean | null;
+            /** Enable Citations */
+            enable_citations?: boolean | null;
+            /** Top K */
+            top_k?: number | null;
+            /** Candidate Pool Size */
+            candidate_pool_size?: number | null;
+            /** Similarity Threshold */
+            similarity_threshold?: number | null;
+            /** Search Type */
+            search_type?: string | null;
+            /** Hybrid Alpha */
+            hybrid_alpha?: number | null;
+            /** Reranker Provider Id */
+            reranker_provider_id?: string | null;
+            /** Enable Query Rewrite */
+            enable_query_rewrite?: boolean | null;
+            /** Rewrite Prompt Id */
+            rewrite_prompt_id?: string | null;
+            /** Enable Context Compression */
+            enable_context_compression?: boolean | null;
+            /** Compression Prompt Id */
+            compression_prompt_id?: string | null;
+            /** Enable Multi Query */
+            enable_multi_query?: boolean | null;
+            /** Multi Query Count */
+            multi_query_count?: number | null;
             /** Chunking Strategy */
             chunking_strategy?: string | null;
-            /** Embedding Provider */
-            embedding_provider?: string | null;
-            /** Ollama Embedding Model */
-            ollama_embedding_model?: string | null;
-            /** St Embedding Model */
-            st_embedding_model?: string | null;
-            /** Reranker Provider */
-            reranker_provider?: string | null;
-            /** Rag Reranker Model */
-            rag_reranker_model?: string | null;
+            /** Chunk Size */
+            chunk_size?: number | null;
+            /** Chunk Overlap */
+            chunk_overlap?: number | null;
+            /** Semantic Similarity Threshold */
+            semantic_similarity_threshold?: number | null;
+            /** Embedding Provider Id */
+            embedding_provider_id?: string | null;
         };
         /** UpdateRolePermissionRequest */
         UpdateRolePermissionRequest: {
@@ -2471,6 +2764,141 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_model_providers_endpoint_api_v1_admin_model_providers_get: {
+        parameters: {
+            query?: {
+                kind?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_list_ModelProviderResponse__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_prompt_templates_endpoint_api_v1_admin_prompt_templates_get: {
+        parameters: {
+            query?: {
+                role?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_list_PromptTemplateResponse__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_prompt_template_endpoint_api_v1_admin_prompt_templates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePromptTemplateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_PromptTemplateResponse_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_rebuild_index_status_endpoint_api_v1_admin_rag_settings_rebuild_index_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_RebuildIndexStatusResponse_"];
+                };
+            };
+        };
+    };
+    start_rebuild_index_endpoint_api_v1_admin_rag_settings_rebuild_index_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_RebuildIndexStatusResponse_"];
                 };
             };
         };

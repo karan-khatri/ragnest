@@ -74,6 +74,7 @@ class RagSettingsResponse(BaseModel):
     llm_temperature: float
     llm_top_p: float
     llm_max_tokens: int | None
+    system_prompt_id: str | None
     system_prompt: str | None
     response_format: str
     enable_streaming: bool
@@ -89,7 +90,11 @@ class RagSettingsResponse(BaseModel):
     reranker_provider: str | None
     reranker_model: str | None
     enable_query_rewrite: bool
+    rewrite_prompt_id: str | None
+    rewrite_prompt: str | None
     enable_context_compression: bool
+    compression_prompt_id: str | None
+    compression_prompt: str | None
     enable_multi_query: bool
     multi_query_count: int
 
@@ -153,6 +158,7 @@ class UpdateRagSettingsRequest(BaseModel):
     temperature: float | None = None
     top_p: float | None = None
     max_tokens: int | None = None
+    system_prompt_id: str | None = None
     response_format: str | None = None
     enable_streaming: bool | None = None
     enable_citations: bool | None = None
@@ -164,7 +170,9 @@ class UpdateRagSettingsRequest(BaseModel):
     hybrid_alpha: float | None = None
     reranker_provider_id: str | None = None
     enable_query_rewrite: bool | None = None
+    rewrite_prompt_id: str | None = None
     enable_context_compression: bool | None = None
+    compression_prompt_id: str | None = None
     enable_multi_query: bool | None = None
     multi_query_count: int | None = None
     # Indexing
@@ -173,6 +181,29 @@ class UpdateRagSettingsRequest(BaseModel):
     chunk_overlap: int | None = None
     semantic_similarity_threshold: float | None = None
     embedding_provider_id: str | None = None
+
+
+class PromptTemplateResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    role: str  # "system" | "rewrite" | "compression" | "classification" | "citation"
+    name: str
+    content: str
+    version: int
+    is_active: bool
+    created_at: datetime
+
+
+class CreatePromptTemplateRequest(BaseModel):
+    """Creating a template is how prompt "editing" works - see
+    PromptTemplate's docstring (db/models.py). Point a Pipeline's
+    system_prompt_id/rewrite_prompt_id/compression_prompt_id at the
+    returned id (via PATCH /admin/rag-settings) to actually activate it."""
+
+    role: str
+    name: str
+    content: str
 
 
 class RebuildIndexStatusResponse(BaseModel):

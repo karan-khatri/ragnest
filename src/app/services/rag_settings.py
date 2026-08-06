@@ -14,6 +14,7 @@ from app.db.models import (
     IndexConfig,
     ModelProvider,
     Pipeline,
+    PromptCollection,
     PromptTemplate,
     RetrievalConfig,
     Workspace,
@@ -373,6 +374,86 @@ async def list_model_providers(kind: str | None = None) -> list[ModelProvider]:
         if kind is not None:
             stmt = stmt.where(ModelProvider.kind == kind)
         return list((await session.execute(stmt.order_by(ModelProvider.provider))).scalars().all())
+
+
+_PROMPT_ROLES = {"system", "rewrite", "compression", "classification", "citation"}
+
+
+async def list_prompt_templates(role: str | None = None) -> list[PromptTemplate]:
+    async with async_session_factory() as session:
+        stmt = select(PromptTemplate)
+        if role is not None:
+            stmt = stmt.where(PromptTemplate.role == role)
+        return list(
+            (await session.execute(stmt.order_by(PromptTemplate.role, PromptTemplate.version.desc())))
+            .scalars()
+            .all()
+        )
+
+
+async def _get_or_create_prompt_collection(session) -> PromptCollection:
+    """PromptCollection is workspace-scoped (an organizational grouping -
+    see its docstring), but Pipeline/GenerationConfig/RetrievalConfig - and
+    therefore which prompts they can pin - are platform-wide, the same
+    footprint as ModelProvider. There's no "platform workspace" concept
+    elsewhere in this schema, so prompts managed via the admin RAG-settings
+    API are pragmatically homed in a single well-known collection under
+    whichever workspace was created first. Revisit if/when prompt
+    management needs to be genuinely per-workspace - see docs/DECISIONS.md."""
+    existing = (
+        await session.execute(select(PromptCollection).where(PromptCollection.name == "Platform Defaults"))
+    ).scalars().first()
+    if existing is not None:
+        return existing
+
+    workspace_id = (
+        await session.execute(select(Workspace.id).order_by(Workspace.created_at).limit(1))
+    ).scalar_one_or_none()
+    if workspace_id is None:
+        raise ServiceError("No workspace exists yet to own the prompt collection", status_code=400)
+
+    collection = PromptCollection(
+        id=str(uuid.uuid4()), workspace_id=workspace_id, name="Platform Defaults"
+    )
+    session.add(collection)
+    await session.flush()
+    return collection
+
+
+async def create_prompt_template(
+    role: str, name: str, content: str, created_by: str
+) -> PromptTemplate:
+    if role not in _PROMPT_ROLES:
+        raise ServiceError(f"Invalid role: {role!r} (must be one of {sorted(_PROMPT_ROLES)})", status_code=400)
+    if not content.strip():
+        raise ServiceError("content cannot be empty", status_code=400)
+
+    async with async_session_factory() as session:
+        collection = await _get_or_create_prompt_collection(session)
+
+        current_max_version = (
+            await session.execute(
+                select(PromptTemplate.version)
+                .where(PromptTemplate.collection_id == collection.id, PromptTemplate.role == role)
+                .order_by(PromptTemplate.version.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        template = PromptTemplate(
+            id=str(uuid.uuid4()),
+            collection_id=collection.id,
+            role=role,
+            name=name,
+            content=content,
+            version=(current_max_version or 0) + 1,
+            is_active=True,
+            created_by=created_by,
+        )
+        session.add(template)
+        await session.commit()
+        await session.refresh(template)
+        return template
 
 
 _NULLABLE_FIELDS = {
