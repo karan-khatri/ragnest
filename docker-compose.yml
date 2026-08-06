@@ -3,6 +3,7 @@ name: ragnest
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     ports:
       - "5432:5432"
     environment:
@@ -19,6 +20,7 @@ services:
 
   localstack:
     image: localstack/localstack:3
+    restart: unless-stopped
     ports:
       - "4566:4566"
     environment:
@@ -36,6 +38,7 @@ services:
 
   weaviate:
     image: semitechnologies/weaviate:1.28.4
+    restart: unless-stopped
     ports:
       - "8080:8080"
       - "50051:50051"
@@ -56,6 +59,7 @@ services:
 
   ollama:
     image: ollama/ollama:latest
+    restart: unless-stopped
     ports:
       - "11434:11434"
     volumes:
@@ -86,6 +90,7 @@ services:
 
   backend:
     build: .
+    restart: unless-stopped
     ports:
       - "8123:8123"
     depends_on:
@@ -119,6 +124,7 @@ services:
         # Browser-facing (baked in at build time) - the host-published
         # backend port, not the internal "backend" service name.
         NEXT_PUBLIC_API_BASE_URL: http://localhost:8123
+    restart: unless-stopped
     ports:
       - "3000:3000"
     depends_on:

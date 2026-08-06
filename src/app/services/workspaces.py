@@ -173,6 +173,34 @@ async def remove_member(workspace_id: str, user_id: str) -> None:
                 "Remove member no-op: user_id=%s not a member of workspace_id=%s", user_id, workspace_id
             )
             return
+
+        # Block removing the last member holding this workspace's most
+        # senior currently-held rank - otherwise nobody would be left able
+        # to manage the workspace (grant roles, rename it, remove other
+        # members), an unrecoverable lockout. Rank-based rather than tied to
+        # the "workspace_owner" role name specifically, since any role can
+        # be renamed/re-ranked/replaced by a custom one - see Role's
+        # docstring (db/models.py) and docs/DECISIONS.md.
+        ranks_result = await session.execute(
+            select(WorkspaceMembershipRole.membership_id, Role.rank)
+            .join(Role, Role.id == WorkspaceMembershipRole.role_id)
+            .join(WorkspaceMembership, WorkspaceMembership.id == WorkspaceMembershipRole.membership_id)
+            .where(WorkspaceMembership.workspace_id == workspace_id)
+        )
+        rank_by_membership: dict[str, int] = {}
+        for membership_id, rank in ranks_result.all():
+            rank_by_membership[membership_id] = min(rank, rank_by_membership.get(membership_id, rank))
+
+        member_rank = rank_by_membership.get(membership.id)
+        if member_rank is not None:
+            min_workspace_rank = min(rank_by_membership.values())
+            holders_at_min_rank = sum(1 for r in rank_by_membership.values() if r == min_workspace_rank)
+            if member_rank == min_workspace_rank and holders_at_min_rank <= 1:
+                raise ServiceError(
+                    "Can't remove the last member holding this workspace's most senior role",
+                    status_code=409,
+                )
+
         # WorkspaceMembershipRole rows cascade-delete via their FK.
         await session.delete(membership)
         await session.commit()

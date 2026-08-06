@@ -193,6 +193,72 @@ async def get_effective_workspace_rank(user_id: str, workspace_id: str) -> int:
         return NO_RANK if rank is None else rank
 
 
+async def _actor_platform_rank(session, user_id: str) -> int:
+    """Session-scoped twin of get_effective_platform_rank() - reads the
+    actor's rank inside the same session/transaction that goes on to check
+    and perform a role mutation, instead of a separate, earlier round trip.
+    Every grant/revoke/role-management function below used to read the
+    actor's rank (and, where relevant, permissions) via a fully separate
+    session *before* opening the one that does the actual check-and-write -
+    a real, if narrow, TOCTOU window: another concurrent request could
+    revoke the actor's senior role in between, and the stale rank would
+    still be used to authorize this mutation."""
+    result = await session.execute(
+        select(func.min(Role.rank))
+        .join(UserPlatformRole, UserPlatformRole.role_id == Role.id)
+        .where(UserPlatformRole.user_id == user_id)
+    )
+    rank = result.scalar_one_or_none()
+    return NO_RANK if rank is None else rank
+
+
+async def _actor_platform_permission_keys(session, user_id: str) -> set[str]:
+    """Session-scoped twin of get_platform_permissions() - see
+    _actor_platform_rank()'s docstring for why this exists separately."""
+    result = await session.execute(
+        select(Permission.key)
+        .join(RolePermission, RolePermission.permission_id == Permission.id)
+        .join(UserPlatformRole, UserPlatformRole.role_id == RolePermission.role_id)
+        .where(UserPlatformRole.user_id == user_id)
+    )
+    return {row[0] for row in result.all()}
+
+
+async def _actor_workspace_rank(session, user_id: str, workspace_id: str) -> int:
+    """Session-scoped twin of get_effective_workspace_rank() - see
+    _actor_platform_rank()'s docstring for why this exists separately."""
+    result = await session.execute(
+        select(func.min(Role.rank))
+        .join(WorkspaceMembershipRole, WorkspaceMembershipRole.role_id == Role.id)
+        .join(WorkspaceMembership, WorkspaceMembership.id == WorkspaceMembershipRole.membership_id)
+        .where(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.user_id == user_id,
+        )
+    )
+    rank = result.scalar_one_or_none()
+    return NO_RANK if rank is None else rank
+
+
+async def _actor_workspace_permission_keys(session, user_id: str, workspace_id: str) -> set[str]:
+    """Session-scoped twin of get_workspace_permissions() - see
+    _actor_platform_rank()'s docstring for why this exists separately."""
+    result = await session.execute(
+        select(Permission.key)
+        .join(RolePermission, RolePermission.permission_id == Permission.id)
+        .join(WorkspaceMembershipRole, WorkspaceMembershipRole.role_id == RolePermission.role_id)
+        .join(
+            WorkspaceMembership,
+            WorkspaceMembership.id == WorkspaceMembershipRole.membership_id,
+        )
+        .where(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.user_id == user_id,
+        )
+    )
+    return {row[0] for row in result.all()}
+
+
 def _require_senior(actor_rank: int, target_rank: int) -> None:
     """The core hierarchy rule: an actor may only manage/grant a role whose
     rank is strictly greater (more junior) than their own - never a role at
@@ -341,9 +407,9 @@ async def bootstrap_grant_workspace_role(
 
 
 async def grant_platform_role(actor_id: str, target_user_id: str, role_name: str) -> None:
-    actor_rank = await get_effective_platform_rank(actor_id)
-    actor_permissions = await get_platform_permissions(actor_id)
     async with async_session_factory() as session:
+        actor_rank = await _actor_platform_rank(session, actor_id)
+        actor_permissions = await _actor_platform_permission_keys(session, actor_id)
         role = await _get_role(session, role_name, expected_scope="platform")
         _require_senior(actor_rank, role.rank)
         role_permission_keys = await _role_permission_keys(session, role.id)
@@ -369,8 +435,8 @@ async def grant_platform_role(actor_id: str, target_user_id: str, role_name: str
 
 
 async def revoke_platform_role(actor_id: str, target_user_id: str, role_name: str) -> None:
-    actor_rank = await get_effective_platform_rank(actor_id)
     async with async_session_factory() as session:
+        actor_rank = await _actor_platform_rank(session, actor_id)
         role = await _get_role(session, role_name, expected_scope="platform")
         _require_senior(actor_rank, role.rank)
         result = await session.execute(
@@ -397,9 +463,9 @@ async def revoke_platform_role(actor_id: str, target_user_id: str, role_name: st
 async def grant_workspace_role(
     actor_id: str, membership_id: str, target_user_id: str, workspace_id: str, role_name: str
 ) -> None:
-    actor_rank = await get_effective_workspace_rank(actor_id, workspace_id)
-    actor_permissions = await get_workspace_permissions(actor_id, workspace_id)
     async with async_session_factory() as session:
+        actor_rank = await _actor_workspace_rank(session, actor_id, workspace_id)
+        actor_permissions = await _actor_workspace_permission_keys(session, actor_id, workspace_id)
         role = await _get_role(session, role_name, expected_scope="workspace")
         _require_senior(actor_rank, role.rank)
         role_permission_keys = await _role_permission_keys(session, role.id)
@@ -429,8 +495,8 @@ async def grant_workspace_role(
 async def revoke_workspace_role(
     actor_id: str, membership_id: str, target_user_id: str, workspace_id: str, role_name: str
 ) -> None:
-    actor_rank = await get_effective_workspace_rank(actor_id, workspace_id)
     async with async_session_factory() as session:
+        actor_rank = await _actor_workspace_rank(session, actor_id, workspace_id)
         role = await _get_role(session, role_name, expected_scope="workspace")
         _require_senior(actor_rank, role.rank)
         result = await session.execute(
@@ -491,10 +557,10 @@ async def create_role(actor_id: str, name: str, scope: str, permission_keys: lis
     if scope not in ("platform", "workspace"):
         raise ServiceError(f"Invalid scope: {scope!r} (must be 'platform' or 'workspace')", status_code=400)
 
-    actor_rank = await get_effective_platform_rank(actor_id)
-    _require_senior(actor_rank, rank)
-
     async with async_session_factory() as session:
+        actor_rank = await _actor_platform_rank(session, actor_id)
+        _require_senior(actor_rank, rank)
+
         existing = await session.execute(select(Role).where(Role.name == name))
         if existing.scalar_one_or_none() is not None:
             raise ServiceError(f"A role named {name!r} already exists", status_code=400)
@@ -531,8 +597,8 @@ async def update_role(actor_id: str, role_id: str, name: str | None = None, rank
     senior to the role's *current* rank, and - if changing it - strictly
     senior to its *new* rank too (can't promote a role to a rank you don't
     have authority to reach)."""
-    actor_rank = await get_effective_platform_rank(actor_id)
     async with async_session_factory() as session:
+        actor_rank = await _actor_platform_rank(session, actor_id)
         role = await session.get(Role, role_id)
         if role is None:
             raise ServiceError("Role not found", status_code=404)
@@ -569,8 +635,8 @@ async def delete_role(actor_id: str, role_id: str) -> None:
     add_member() fail with "Role not seeded" until the app's next restart,
     when seed_rbac_defaults() recreates it - a deliberate consequence of
     full control, not a bug to guard against here."""
-    actor_rank = await get_effective_platform_rank(actor_id)
     async with async_session_factory() as session:
+        actor_rank = await _actor_platform_rank(session, actor_id)
         role = await session.get(Role, role_id)
         if role is None:
             raise ServiceError("Role not found", status_code=404)
@@ -587,8 +653,8 @@ async def set_role_permission(actor_id: str, role_id: str, permission_key: str, 
     permission set can itself be tuned by anyone senior enough. Granting (not
     revoking) also requires the permission key to match the role's own scope
     - see create_role()'s docstring for why."""
-    actor_rank = await get_effective_platform_rank(actor_id)
     async with async_session_factory() as session:
+        actor_rank = await _actor_platform_rank(session, actor_id)
         role = await session.get(Role, role_id)
         if role is None:
             raise ServiceError("Role not found", status_code=404)

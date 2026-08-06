@@ -7,7 +7,7 @@ RagNest is a multi-tenant platform for ingesting documents, generating embedding
 The whole stack - Postgres, LocalStack (S3/SQS), Weaviate, Ollama (local LLM + embeddings), the backend API, and the frontend - runs via Docker Compose. No manual installs, no API keys, nothing to configure by hand.
 
 ```bash
-git clone <this repo>
+git clone https://github.com/karan-khatri/ragnest.git
 cd agents-practice
 docker compose up --build
 ```

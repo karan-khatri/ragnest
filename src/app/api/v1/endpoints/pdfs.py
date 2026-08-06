@@ -50,7 +50,10 @@ async def presign_uploads(
         uploads.append(
             PresignedUpload(
                 document_id=document.id,
-                file_name=file_name,
+                # The document's own (sanitized - see create_document())
+                # filename, not the raw request value, so this response
+                # can't disagree with what actually got persisted.
+                file_name=document.original_filename,
                 upload_url=presigned["url"],
                 upload_fields=presigned["fields"],
             )
@@ -139,7 +142,7 @@ async def presign_conversation_uploads(
         uploads.append(
             PresignedUpload(
                 document_id=document.id,
-                file_name=file_name,
+                file_name=document.original_filename,
                 upload_url=presigned["url"],
                 upload_fields=presigned["fields"],
             )

@@ -91,3 +91,32 @@ export function extractErrorMessage(error: unknown, fallback: string): string {
   }
   return fallback
 }
+
+/**
+ * Unwraps an openapi-fetch response through this app's APIResponse envelope
+ * (`{ data: { data: T }, ... }`), throwing `fallback` (or the backend's own
+ * message, if present) on either a request error or a missing/null payload.
+ * Collapses the `if (response.error || !response.data?.data) { throw ... }
+ * return response.data.data` block that used to be duplicated at every
+ * call site across features/*​/api.ts.
+ */
+export function unwrap<T>(
+  response: { data?: { data?: T | null } | null; error?: unknown },
+  fallback: string,
+): T {
+  if (response.error || response.data?.data == null) {
+    throw new Error(extractErrorMessage(response.error, fallback))
+  }
+  return response.data.data
+}
+
+/**
+ * Same as unwrap(), for endpoints whose success payload is legitimately
+ * `null` (APIResponse[None]) - only a request error is a failure here, not
+ * a null/absent data field.
+ */
+export function unwrapVoid(response: { data?: unknown; error?: unknown }, fallback: string): void {
+  if (response.error) {
+    throw new Error(extractErrorMessage(response.error, fallback))
+  }
+}

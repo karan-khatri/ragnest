@@ -172,6 +172,68 @@ def test_owner_can_add_and_remove_members_but_a_member_cannot() -> None:
     assert owner_user_id != teammate_user_id
 
 
+def test_the_last_owner_cannot_remove_themselves_from_a_workspace() -> None:
+    client = TestClient(app)
+    owner_token = _register_and_login(client, "sole-owner@example.com")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    workspace_id = client.post(
+        "/api/v1/workspaces", json={"name": "Solo Workspace"}, headers=owner_headers
+    ).json()["data"]["id"]
+    owner_user_id = client.get("/api/v1/auth/me", headers=owner_headers).json()["data"]["id"]
+
+    response = client.delete(
+        f"/api/v1/workspaces/{workspace_id}/members/{owner_user_id}", headers=owner_headers
+    )
+
+    assert response.status_code == 409
+    remaining = client.get(f"/api/v1/workspaces/{workspace_id}/members", headers=owner_headers).json()[
+        "data"
+    ]
+    assert len(remaining) == 1
+
+
+async def test_an_owner_can_remove_themselves_when_a_co_owner_remains() -> None:
+    # workspace_owner is rank 0, so a second one can't be granted through the
+    # normal API even by an existing owner (see the rank-0 test below) -
+    # bootstrap_grant_workspace_role() is the sanctioned escape hatch for
+    # setting up a co-owner directly, same pattern as the platform-role
+    # bootstrap tests in this file.
+    from app.services.permissions import bootstrap_grant_workspace_role
+    from app.services.workspaces import get_membership
+
+    client = TestClient(app)
+    owner_token = _register_and_login(client, "co-owner-a@example.com")
+    _register_and_login(client, "co-owner-b@example.com")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    workspace_id = client.post(
+        "/api/v1/workspaces", json={"name": "Co-owned Workspace"}, headers=owner_headers
+    ).json()["data"]["id"]
+    client.post(
+        f"/api/v1/workspaces/{workspace_id}/members",
+        json={"email": "co-owner-b@example.com"},
+        headers=owner_headers,
+    )
+    co_owner_token = _register_and_login(client, "co-owner-b@example.com")
+    co_owner_user_id = client.get(
+        "/api/v1/auth/me", headers={"Authorization": f"Bearer {co_owner_token}"}
+    ).json()["data"]["id"]
+
+    membership = await get_membership(workspace_id, co_owner_user_id)
+    assert membership is not None
+    await bootstrap_grant_workspace_role(
+        membership.id, co_owner_user_id, workspace_id, "workspace_owner"
+    )
+
+    owner_user_id = client.get("/api/v1/auth/me", headers=owner_headers).json()["data"]["id"]
+    response = client.delete(
+        f"/api/v1/workspaces/{workspace_id}/members/{owner_user_id}", headers=owner_headers
+    )
+
+    assert response.status_code == 200
+
+
 async def test_owner_cannot_grant_workspace_owner_to_a_member_but_can_grant_a_custom_role() -> None:
     # workspace_owner is rank 0 - under the strict rank rule, even the
     # current owner can't grant it to anyone else via the API ("a role at

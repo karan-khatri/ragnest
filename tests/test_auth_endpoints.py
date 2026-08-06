@@ -250,3 +250,20 @@ def test_an_unhandled_exception_returns_a_generic_500_not_a_debug_traceback() ->
     assert "boom" not in response.text
     assert "RuntimeError" not in response.text
     assert "Traceback" not in response.text
+
+
+def test_an_embedding_error_returns_a_dedicated_502_not_a_generic_500() -> None:
+    from app.services.embeddings.base import EmbeddingError
+
+    client = TestClient(app, raise_server_exceptions=False)
+    token = _register_and_login(client, "embedding-crash-test@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    with patch(
+        "app.api.v1.endpoints.auth.get_platform_permissions",
+        side_effect=EmbeddingError("the input length exceeds the context length"),
+    ):
+        response = client.get("/api/v1/auth/me", headers=headers)
+
+    assert response.status_code == 502
+    assert response.json()["message"] == "The embedding service is currently unavailable. Please try again."

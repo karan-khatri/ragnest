@@ -18,6 +18,14 @@ class ServiceError(Exception):
 
 
 def register_exception_handlers(app: FastAPI) -> None:
+    # Deferred import: app.services.embeddings (a services module) importing
+    # app.services.rag_settings, which imports ServiceError from *this*
+    # module - a top-level import here would run before ServiceError is
+    # defined below, a circular-import failure at app startup. By the time
+    # this function is actually called (from create_app()), this module has
+    # already finished loading, so the deferred import resolves cleanly.
+    from app.services.embeddings.base import EmbeddingError
+
     @app.exception_handler(ServiceError)
     async def handle_service_error(_: Request, exc: ServiceError) -> JSONResponse:
         return JSONResponse(
@@ -39,6 +47,23 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=429,
             content=error_response(message="Too many requests. Please try again later.").model_dump(),
+        )
+
+    @app.exception_handler(EmbeddingError)
+    async def handle_embedding_error(request: Request, exc: EmbeddingError) -> JSONResponse:
+        """Only the PDF worker (a background task, not an HTTP request) has
+        ever caught EmbeddingError - any endpoint that calls an embedding
+        provider directly and lets the error propagate (unlike the SSE chat
+        stream, which already catches everything broadly around its own
+        generator - see api/v1/endpoints/chat.py) would otherwise fall
+        through to the generic 500 handler below with no indication the
+        embedding provider itself was the problem."""
+        logger.warning("Embedding provider error on %s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse(
+            status_code=502,
+            content=error_response(
+                message="The embedding service is currently unavailable. Please try again."
+            ).model_dump(),
         )
 
     @app.exception_handler(RequestValidationError)

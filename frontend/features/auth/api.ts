@@ -1,4 +1,4 @@
-import { API_V1_URL, api, extractErrorMessage } from "@/lib/api/client"
+import { API_V1_URL, api, unwrap, unwrapVoid } from "@/lib/api/client"
 import type { components } from "@/lib/api/schema"
 import { queryClient } from "@/lib/query-client"
 
@@ -31,18 +31,13 @@ export async function register(email: string, password: string): Promise<void> {
     body: { email, password },
   })
 
-  if (response.error) {
-    throw new Error(extractErrorMessage(response.error, "Could not create account"))
-  }
+  unwrapVoid(response, "Could not create account")
 }
 
 /** Fetches the current user and stores it. Throws if the access token is invalid. */
 export async function loadCurrentUser(): Promise<void> {
   const response = await api.GET("/api/v1/auth/me")
-  if (response.error || !response.data?.data) {
-    throw new Error(extractErrorMessage(response.error, "Could not load user profile"))
-  }
-  useAuthStore.getState().setUser(response.data.data)
+  useAuthStore.getState().setUser(unwrap(response, "Could not load user profile"))
 }
 
 /**
@@ -101,9 +96,7 @@ export async function changePassword(currentPassword: string, newPassword: strin
     body: { current_password: currentPassword, password: newPassword },
   })
 
-  if (response.error) {
-    throw new Error(extractErrorMessage(response.error, "Could not change password"))
-  }
+  unwrapVoid(response, "Could not change password")
 
   // The backend revokes every other refresh token on a successful password
   // change (see docs/DECISIONS.md) - this device's own session should end

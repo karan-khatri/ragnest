@@ -2,7 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import get_settings
 
@@ -14,11 +14,6 @@ async_session_factory = async_sessionmaker(engine, expire_on_commit=False)
 # section - see bootstrap_lock() below. Only needs to be unique within this
 # database; picked once and never reused for anything else.
 _BOOTSTRAP_LOCK_KEY = 727100010
-
-
-async def get_async_session() -> AsyncIterator[AsyncSession]:
-    async with async_session_factory() as session:
-        yield session
 
 
 @asynccontextmanager

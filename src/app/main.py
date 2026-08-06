@@ -70,6 +70,29 @@ async def _bootstrap_infra() -> None:
     await get_reranker()
 
 
+# Baseline hardening headers on every response. No Content-Security-Policy
+# here deliberately: this is a JSON API, and the one HTML surface it serves
+# (Swagger UI at /docs, dev-only - see create_app()) needs its own inline
+# scripts to work, which a blanket CSP would break. No Strict-Transport-
+# Security either - TLS termination happens in front of this app (a reverse
+# proxy/load balancer in any real deployment), and that's the correct layer
+# to own HSTS, not this process, which doesn't know if it's actually being
+# reached over HTTPS.
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "geolocation=(), camera=(), microphone=()",
+}
+
+
+async def _security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
+    response = await call_next(request)
+    for name, value in _SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
+
+
 async def _log_requests(request: Request, call_next):  # type: ignore[no-untyped-def]
     """Logs every single HTTP request/response - method, path, caller (if
     identifiable from the bearer token), status, and duration. This is the
@@ -97,8 +120,15 @@ async def _log_requests(request: Request, call_next):  # type: ignore[no-untyped
 async def lifespan(app: FastAPI):
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_dir)
+    # Read by /api/v1/health (which is what the Docker healthcheck in
+    # Dockerfile hits) - without this, a process whose bootstrap failed
+    # (Postgres/S3/Weaviate unreachable, migrations didn't run) still
+    # reports "healthy" to Docker, since _bootstrap_infra() below only logs
+    # and swallows its own failure rather than crashing the process.
+    app.state.bootstrap_ok = False
     try:
         await _bootstrap_infra()
+        app.state.bootstrap_ok = True
     except Exception:
         logger.exception(
             "Could not fully initialize infrastructure (Postgres, S3/SQS at %s, Weaviate at %s) "
@@ -126,10 +156,17 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     settings = get_settings()
     enforce_production_safety(settings)
+    is_dev = settings.app_env == "development"
     app = FastAPI(
         title=settings.app_name,
         debug=settings.app_debug,
         lifespan=lifespan,
+        # Swagger UI/ReDoc/the raw OpenAPI schema are dev-only conveniences -
+        # a real deployment shouldn't publish its full API surface (every
+        # route, schema, and "try it out" form) to anyone who finds the URL.
+        docs_url="/docs" if is_dev else None,
+        redoc_url="/redoc" if is_dev else None,
+        openapi_url="/openapi.json" if is_dev else None,
     )
     register_exception_handlers(app)
     app.state.limiter = limiter
@@ -145,6 +182,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.middleware("http")(_log_requests)
+    app.middleware("http")(_security_headers)
     app.include_router(api_router, prefix=settings.api_v1_prefix)
     return app
 

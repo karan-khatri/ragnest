@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useAuthStore } from "@/features/auth/store"
 
-import { api } from "./client"
+import { api, unwrap, unwrapVoid } from "./client"
 
 function normalizeRequest(input: RequestInfo | URL, init?: RequestInit): Request {
   return input instanceof Request ? input : new Request(input, init)
@@ -96,5 +96,40 @@ describe("api client auth middleware", () => {
     expect(useAuthStore.getState().accessToken).toBeNull()
 
     vi.unstubAllGlobals()
+  })
+})
+
+describe("unwrap", () => {
+  it("returns the payload when the response has no error and non-null data", () => {
+    const result = unwrap({ data: { data: { id: "1" } } }, "fallback")
+    expect(result).toEqual({ id: "1" })
+  })
+
+  it("throws the backend's own message when the response has an error", () => {
+    expect(() => unwrap({ error: { message: "Not found" } }, "fallback")).toThrow("Not found")
+  })
+
+  it("throws the fallback message when data is null despite no error", () => {
+    expect(() => unwrap({ data: { data: null } }, "Could not load thing")).toThrow(
+      "Could not load thing",
+    )
+  })
+
+  it("throws the fallback message when data is entirely absent", () => {
+    expect(() => unwrap({}, "Could not load thing")).toThrow("Could not load thing")
+  })
+})
+
+describe("unwrapVoid", () => {
+  it("does not throw when the response has no error", () => {
+    expect(() => unwrapVoid({}, "fallback")).not.toThrow()
+  })
+
+  it("does not throw even when data is null - null is a legitimate success payload", () => {
+    expect(() => unwrapVoid({ data: { data: null } }, "fallback")).not.toThrow()
+  })
+
+  it("throws when the response has an error", () => {
+    expect(() => unwrapVoid({ error: { message: "Forbidden" } }, "fallback")).toThrow("Forbidden")
   })
 })

@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
-import { api, extractErrorMessage } from "@/lib/api/client"
+import { api, unwrap, unwrapVoid } from "@/lib/api/client"
 import type { components } from "@/lib/api/schema"
 
 export type AdminUser = components["schemas"]["AdminUserResponse"]
@@ -18,10 +18,7 @@ export function useAdminUsers() {
     queryKey: ["admin", "users"],
     queryFn: async (): Promise<AdminUser[]> => {
       const response = await api.GET("/api/v1/admin/users")
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not load users"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not load users")
     },
   })
 }
@@ -40,10 +37,7 @@ export function useUpdateUser() {
         params: { path: { user_id: userId } },
         body: { is_active: isActive },
       })
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not update user"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not update user")
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["admin", "users"] })
@@ -67,10 +61,7 @@ export function useUpdateUserRole() {
         params: { path: { user_id: userId } },
         body: { role, grant },
       })
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not update user role"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not update user role")
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["admin", "users"] })
@@ -84,10 +75,7 @@ export function useAuditLog() {
     queryKey: ["admin", "audit-log"],
     queryFn: async (): Promise<RoleChangeAuditEntry[]> => {
       const response = await api.GET("/api/v1/admin/audit-log")
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not load audit log"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not load audit log")
     },
   })
 }
@@ -97,10 +85,7 @@ export function usePermissions() {
     queryKey: ["admin", "permissions"],
     queryFn: async (): Promise<Permission[]> => {
       const response = await api.GET("/api/v1/admin/permissions")
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not load permissions"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not load permissions")
     },
     staleTime: Infinity,
   })
@@ -111,10 +96,7 @@ export function useRoles() {
     queryKey: ["admin", "roles"],
     queryFn: async (): Promise<Role[]> => {
       const response = await api.GET("/api/v1/admin/roles")
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not load roles"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not load roles")
     },
   })
 }
@@ -129,10 +111,7 @@ export function useCreateRole() {
       permissions: string[]
     }): Promise<Role> => {
       const response = await api.POST("/api/v1/admin/roles", { body: payload })
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not create role"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not create role")
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["admin", "roles"] })
@@ -156,10 +135,7 @@ export function useUpdateRole() {
         params: { path: { role_id: roleId } },
         body: { name, rank },
       })
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not update role"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not update role")
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["admin", "roles"] })
@@ -174,9 +150,7 @@ export function useDeleteRole() {
       const response = await api.DELETE("/api/v1/admin/roles/{role_id}", {
         params: { path: { role_id: roleId } },
       })
-      if (response.error) {
-        throw new Error(extractErrorMessage(response.error, "Could not delete role"))
-      }
+      unwrapVoid(response, "Could not delete role")
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["admin", "roles"] })
@@ -200,9 +174,7 @@ export function useUpdateRolePermission() {
         params: { path: { role_id: roleId } },
         body: { permission, grant },
       })
-      if (response.error) {
-        throw new Error(extractErrorMessage(response.error, "Could not update role permissions"))
-      }
+      unwrapVoid(response, "Could not update role permissions")
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["admin", "roles"] })
@@ -215,10 +187,7 @@ export function useAdminWorkspaces() {
     queryKey: ["admin", "workspaces"],
     queryFn: async (): Promise<AdminWorkspace[]> => {
       const response = await api.GET("/api/v1/admin/workspaces")
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not load workspaces"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not load workspaces")
     },
   })
 }
@@ -228,10 +197,7 @@ export function useRagSettings() {
     queryKey: ["admin", "rag-settings"],
     queryFn: async (): Promise<RagSettings> => {
       const response = await api.GET("/api/v1/admin/rag-settings")
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not load RAG settings"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not load RAG settings")
     },
   })
 }
@@ -241,10 +207,7 @@ export function useUpdateRagSettings() {
   return useMutation({
     mutationFn: async (changes: UpdateRagSettings): Promise<RagSettings> => {
       const response = await api.PATCH("/api/v1/admin/rag-settings", { body: changes })
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not update RAG settings"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not update RAG settings")
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["admin", "rag-settings"] })

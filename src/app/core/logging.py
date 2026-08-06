@@ -4,6 +4,8 @@ import logging
 import logging.handlers
 from pathlib import Path
 
+from app.core.config import get_settings
+
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 _MAX_APP_LOG_BYTES = 10 * 1024 * 1024
 _MAX_RAG_LOG_BYTES = 25 * 1024 * 1024  # the RAG pipeline log is intentionally exhaustive
@@ -69,3 +71,19 @@ def configure_logging(level: str, log_dir: str = "logs") -> None:
 
 def get_rag_pipeline_logger() -> logging.Logger:
     return logging.getLogger(RAG_PIPELINE_LOGGER_NAME)
+
+
+def redact_secrets(text: str) -> str:
+    """Replaces any configured secret value (the Grok API key, the JWT
+    signing key) that appears verbatim in `text` with a placeholder.
+    Defense in depth for the RAG pipeline log (services/rag.py logs the raw
+    str(exc) of any LLM/embedding provider failure, e.g. an HTTP error from
+    xAI's API) - not because any known log call today is confirmed to
+    include a secret, but because nothing was actively guarding against one
+    ending up there via a downstream library's exception message or error
+    body."""
+    settings = get_settings()
+    for secret in (settings.grok_api_key, settings.jwt_secret_key):
+        if secret:
+            text = text.replace(secret, "***REDACTED***")
+    return text

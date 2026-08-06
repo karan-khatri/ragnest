@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { Query } from "@tanstack/react-query"
 
-import { api, extractErrorMessage } from "@/lib/api/client"
+import { api, unwrap, unwrapVoid } from "@/lib/api/client"
 import type { components } from "@/lib/api/schema"
 
 export type DocumentStatus = components["schemas"]["DocumentStatus"]
@@ -19,10 +19,7 @@ export function useDocuments(workspaceId: string | null) {
       const response = await api.GET("/api/v1/pdfs", {
         params: { query: { workspace_id: workspaceId as string } },
       })
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not load documents"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not load documents")
     },
     enabled: workspaceId !== null,
     refetchInterval: (query: Query<DocumentStatus[]>) => {
@@ -39,10 +36,7 @@ export function useDocument(documentId: string | null) {
       const response = await api.GET("/api/v1/pdfs/{document_id}", {
         params: { path: { document_id: documentId as string } },
       })
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not load document"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not load document")
     },
     enabled: documentId !== null,
     refetchInterval: (query: Query<DocumentStatus>) => {
@@ -64,10 +58,7 @@ export function usePresignUploads() {
       const response = await api.POST("/api/v1/pdfs/presign", {
         body: { workspace_id: workspaceId, file_names: fileNames },
       })
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not start upload"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not start upload")
     },
   })
 }
@@ -79,10 +70,7 @@ export function usePresignConversationUploads(conversationId: string) {
         params: { path: { conversation_id: conversationId } },
         body: { file_names: fileNames },
       })
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not start upload"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not start upload")
     },
   })
 }
@@ -94,10 +82,7 @@ export function useConversationDocuments(conversationId: string | null) {
       const response = await api.GET("/api/v1/conversations/{conversation_id}/pdfs", {
         params: { path: { conversation_id: conversationId as string } },
       })
-      if (response.error || !response.data?.data) {
-        throw new Error(extractErrorMessage(response.error, "Could not load documents"))
-      }
-      return response.data.data
+      return unwrap(response, "Could not load documents")
     },
     enabled: conversationId !== null,
     refetchInterval: (query: Query<DocumentStatus[]>) => {
@@ -114,9 +99,7 @@ export function useDeleteDocument() {
       const response = await api.DELETE("/api/v1/pdfs/{document_id}", {
         params: { path: { document_id: documentId } },
       })
-      if (response.error) {
-        throw new Error(extractErrorMessage(response.error, "Could not delete document"))
-      }
+      unwrapVoid(response, "Could not delete document")
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["documents"] })
