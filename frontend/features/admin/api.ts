@@ -218,16 +218,69 @@ export function useUpdateRagSettings() {
   })
 }
 
-export function useModelProviders(kind?: string) {
+export function useModelProviders(kind?: string, options?: { activeOnly?: boolean }) {
+  const activeOnly = options?.activeOnly ?? true
   return useQuery({
-    queryKey: ["admin", "model-providers", kind ?? "all"],
+    queryKey: ["admin", "model-providers", kind ?? "all", activeOnly],
     queryFn: async (): Promise<ModelProvider[]> => {
       const response = await api.GET("/api/v1/admin/model-providers", {
-        params: { query: { kind } },
+        params: { query: { kind, active_only: activeOnly } },
       })
       return unwrap(response, "Could not load model providers")
     },
-    staleTime: Infinity,
+  })
+}
+
+export type CreateModelProvider = components["schemas"]["CreateModelProviderRequest"]
+export type UpdateModelProvider = components["schemas"]["UpdateModelProviderRequest"]
+
+export function useCreateModelProvider() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (payload: CreateModelProvider): Promise<ModelProvider> => {
+      const response = await api.POST("/api/v1/admin/model-providers", { body: payload })
+      return unwrap(response, "Could not create model provider")
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "model-providers"] })
+    },
+  })
+}
+
+export function useUpdateModelProvider() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({
+      providerId,
+      changes,
+    }: {
+      providerId: string
+      changes: UpdateModelProvider
+    }): Promise<ModelProvider> => {
+      const response = await api.PATCH("/api/v1/admin/model-providers/{provider_id}", {
+        params: { path: { provider_id: providerId } },
+        body: changes,
+      })
+      return unwrap(response, "Could not update model provider")
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "model-providers"] })
+    },
+  })
+}
+
+export function useDeleteModelProvider() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (providerId: string): Promise<void> => {
+      const response = await api.DELETE("/api/v1/admin/model-providers/{provider_id}", {
+        params: { path: { provider_id: providerId } },
+      })
+      unwrapVoid(response, "Could not delete model provider")
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "model-providers"] })
+    },
   })
 }
 

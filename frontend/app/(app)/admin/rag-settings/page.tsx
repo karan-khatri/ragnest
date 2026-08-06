@@ -12,6 +12,7 @@ import { useModelProviders, useRagSettings, useUpdateRagSettings } from "@/featu
 import { GeneralTab } from "@/features/admin/rag-settings/general-tab"
 import { IndexingTab } from "@/features/admin/rag-settings/indexing-tab"
 import { INDEX_AFFECTING_FIELDS, type Draft } from "@/features/admin/rag-settings/draft"
+import { ProvidersTab } from "@/features/admin/rag-settings/providers-tab"
 import { RetrievalTab } from "@/features/admin/rag-settings/retrieval-tab"
 import { useAuthStore } from "@/features/auth/store"
 
@@ -27,7 +28,7 @@ export default function RagSettingsPage() {
 
   if (currentUser && !currentUser.permissions.includes("platform.rag_settings.manage")) {
     return (
-      <div className="mx-auto w-full max-w-3xl px-6 py-8">
+      <div className="mx-auto w-full max-w-5xl px-6 py-8">
         <p className="text-sm text-muted-foreground">You don&apos;t have access to this page.</p>
       </div>
     )
@@ -55,7 +56,7 @@ export default function RagSettingsPage() {
 
   return (
     <TooltipProvider>
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-8 pb-24">
+      <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-6 py-8 pb-24">
         <div>
           <h1 className="mb-1 text-lg font-semibold tracking-tight text-foreground">AI Pipeline</h1>
           <p className="text-sm text-muted-foreground">
@@ -88,6 +89,7 @@ export default function RagSettingsPage() {
                 <TabsTrigger value="general">General</TabsTrigger>
                 <TabsTrigger value="retrieval">Retrieval</TabsTrigger>
                 <TabsTrigger value="indexing">Indexing</TabsTrigger>
+                <TabsTrigger value="providers">Providers</TabsTrigger>
                 <TabsTrigger value="monitoring">Monitoring</TabsTrigger>
                 <TabsTrigger value="evaluation">Evaluation</TabsTrigger>
               </TabsList>
@@ -114,6 +116,10 @@ export default function RagSettingsPage() {
                 />
               </TabsContent>
 
+              <TabsContent value="providers">
+                <ProvidersTab />
+              </TabsContent>
+
               <TabsContent value="monitoring">
                 <ComingSoon
                   title="Monitoring"
@@ -134,7 +140,7 @@ export default function RagSettingsPage() {
 
       {isDirty ? (
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-background/95 backdrop-blur-sm">
-          <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-4 px-6 py-3">
+          <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 px-6 py-3">
             <p className="text-sm text-muted-foreground">
               {Object.keys(draft).length} unsaved change{Object.keys(draft).length === 1 ? "" : "s"}
               {indexFieldsChanged.length > 0 ? " - includes indexing settings" : ""}

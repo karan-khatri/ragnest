@@ -464,11 +464,30 @@ export interface paths {
         /** List available LLM/embedding/reranker providers, optionally filtered by kind (requires platform.rag_settings.manage) */
         get: operations["list_model_providers_endpoint_api_v1_admin_model_providers_get"];
         put?: never;
-        post?: never;
+        /** Add a new LLM/embedding/reranker provider (requires platform.rag_settings.manage) */
+        post: operations["create_model_provider_endpoint_api_v1_admin_model_providers_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/model-providers/{provider_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Permanently delete a provider that's never been used by any pipeline configuration (requires platform.rag_settings.manage). Referenced providers must be deactivated instead. */
+        delete: operations["delete_model_provider_endpoint_api_v1_admin_model_providers__provider_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update or deactivate/reactivate a provider (requires platform.rag_settings.manage). kind can't be changed - create a new provider instead. */
+        patch: operations["update_model_provider_endpoint_api_v1_admin_model_providers__provider_id__patch"];
         trace?: never;
     };
     "/api/v1/admin/prompt-templates": {
@@ -695,6 +714,24 @@ export interface components {
             /** Message */
             message: string;
             data?: components["schemas"]["MembershipResponse"] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[ModelProviderResponse] */
+        APIResponse_ModelProviderResponse_: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            data?: components["schemas"]["ModelProviderResponse"] | null;
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
@@ -1224,6 +1261,25 @@ export interface components {
             /** Workspace Id */
             workspace_id: string;
         };
+        /** CreateModelProviderRequest */
+        CreateModelProviderRequest: {
+            /** Kind */
+            kind: string;
+            /** Provider */
+            provider: string;
+            /** Model Name */
+            model_name: string;
+            /** Display Name */
+            display_name?: string | null;
+            /** Base Url */
+            base_url?: string | null;
+            /** Secret Env Var */
+            secret_env_var?: string | null;
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /**
          * CreatePromptTemplateRequest
          * @description Creating a template is how prompt "editing" works - see
@@ -1354,8 +1410,21 @@ export interface components {
             model_name: string;
             /** Display Name */
             display_name: string | null;
+            /** Base Url */
+            base_url: string | null;
+            /** Secret Env Var */
+            secret_env_var: string | null;
+            /** Config */
+            config: {
+                [key: string]: unknown;
+            } | null;
             /** Is Active */
             is_active: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** PermissionResponse */
         PermissionResponse: {
@@ -1595,6 +1664,30 @@ export interface components {
             role: string;
             /** Grant */
             grant: boolean;
+        };
+        /**
+         * UpdateModelProviderRequest
+         * @description All-optional PATCH, same present-vs-absent semantics as
+         *     UpdateRagSettingsRequest - kind is deliberately not editable here, see
+         *     update_model_provider()'s docstring.
+         */
+        UpdateModelProviderRequest: {
+            /** Provider */
+            provider?: string | null;
+            /** Model Name */
+            model_name?: string | null;
+            /** Display Name */
+            display_name?: string | null;
+            /** Base Url */
+            base_url?: string | null;
+            /** Secret Env Var */
+            secret_env_var?: string | null;
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            } | null;
+            /** Is Active */
+            is_active?: boolean | null;
         };
         /**
          * UpdateRagSettingsRequest
@@ -2772,6 +2865,7 @@ export interface operations {
         parameters: {
             query?: {
                 kind?: string | null;
+                active_only?: boolean;
             };
             header?: never;
             path?: never;
@@ -2786,6 +2880,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["APIResponse_list_ModelProviderResponse__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_model_provider_endpoint_api_v1_admin_model_providers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateModelProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_ModelProviderResponse_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_model_provider_endpoint_api_v1_admin_model_providers__provider_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_NoneType_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_model_provider_endpoint_api_v1_admin_model_providers__provider_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateModelProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_ModelProviderResponse_"];
                 };
             };
             /** @description Validation Error */
