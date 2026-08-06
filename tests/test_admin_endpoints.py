@@ -312,6 +312,100 @@ async def test_creating_a_prompt_template_with_an_invalid_role_returns_400() -> 
     assert response.status_code == 400
 
 
+async def test_normal_user_cannot_manage_model_providers() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    token = _register_and_login(client, "normal-provider-user@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert (
+        client.post(
+            "/api/v1/admin/model-providers",
+            json={"kind": "llm", "provider": "ollama", "model_name": "qwen3-vl:8b"},
+            headers=headers,
+        ).status_code
+        == 403
+    )
+
+
+async def test_admin_can_create_update_and_delete_a_model_provider() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-provider@example.com")
+    await _promote_to_admin("admin-provider@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    create_response = client.post(
+        "/api/v1/admin/model-providers",
+        json={
+            "kind": "llm",
+            "provider": "ollama",
+            "model_name": "qwen3-vl:8b",
+            "base_url": "http://gpu-box:11434",
+        },
+        headers=headers,
+    )
+    assert create_response.status_code == 200
+    provider = create_response.json()["data"]
+    assert provider["base_url"] == "http://gpu-box:11434"
+    assert provider["is_active"] is True
+
+    update_response = client.patch(
+        f"/api/v1/admin/model-providers/{provider['id']}",
+        json={"display_name": "Qwen3-VL (remote GPU)"},
+        headers=headers,
+    )
+    assert update_response.status_code == 200
+    assert update_response.json()["data"]["display_name"] == "Qwen3-VL (remote GPU)"
+
+    deactivate_response = client.patch(
+        f"/api/v1/admin/model-providers/{provider['id']}",
+        json={"is_active": False},
+        headers=headers,
+    )
+    assert deactivate_response.status_code == 200
+    assert deactivate_response.json()["data"]["is_active"] is False
+
+    list_response = client.get("/api/v1/admin/model-providers?active_only=false", headers=headers)
+    assert any(p["id"] == provider["id"] for p in list_response.json()["data"])
+
+    delete_response = client.delete(f"/api/v1/admin/model-providers/{provider['id']}", headers=headers)
+    assert delete_response.status_code == 200
+
+    list_after_delete = client.get("/api/v1/admin/model-providers?active_only=false", headers=headers)
+    assert all(p["id"] != provider["id"] for p in list_after_delete.json()["data"])
+
+
+async def test_creating_a_model_provider_with_an_invalid_provider_for_its_kind_returns_400() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-provider-invalid@example.com")
+    await _promote_to_admin("admin-provider-invalid@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    response = client.post(
+        "/api/v1/admin/model-providers",
+        json={"kind": "llm", "provider": "sentence_transformers", "model_name": "x"},
+        headers=headers,
+    )
+
+    assert response.status_code == 400
+
+
+async def test_deleting_a_referenced_model_provider_returns_409() -> None:
+    await load_runtime_settings()
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-provider-inuse@example.com")
+    await _promote_to_admin("admin-provider-inuse@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    active_llm = next(p for p in await list_model_providers("llm") if p.provider == "ollama")
+
+    response = client.delete(f"/api/v1/admin/model-providers/{active_llm.id}", headers=headers)
+
+    assert response.status_code == 409
+
+
 async def test_normal_user_cannot_access_rebuild_index() -> None:
     await load_runtime_settings()
     client = TestClient(app)

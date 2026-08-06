@@ -10,10 +10,10 @@ from app.services.llm.base import LLMProvider
 
 
 class OllamaProvider(LLMProvider):
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, base_url: str | None = None) -> None:
         settings = get_settings()
         self._model = model
-        self._client = httpx.AsyncClient(base_url=settings.ollama_base_url, timeout=120.0)
+        self._client = httpx.AsyncClient(base_url=base_url or settings.ollama_base_url, timeout=120.0)
 
     async def stream_generate(
         self,

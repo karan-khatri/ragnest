@@ -9,6 +9,7 @@ from app.db.models import User
 from app.schemas.admin import (
     AdminUserResponse,
     AdminWorkspaceResponse,
+    CreateModelProviderRequest,
     CreatePromptTemplateRequest,
     CreateRoleRequest,
     ModelProviderResponse,
@@ -18,6 +19,7 @@ from app.schemas.admin import (
     RebuildIndexStatusResponse,
     RoleChangeAuditResponse,
     RoleResponse,
+    UpdateModelProviderRequest,
     UpdateRagSettingsRequest,
     UpdateRolePermissionRequest,
     UpdateRoleRequest,
@@ -44,10 +46,13 @@ from app.services.permissions import (
 )
 from app.services.rag_settings import (
     PipelineDetail,
+    create_model_provider,
     create_prompt_template,
+    delete_model_provider,
     get_active_pipeline_detail,
     list_model_providers,
     list_prompt_templates,
+    update_model_provider,
     update_runtime_settings,
 )
 from app.services.reindex import get_rebuild_status, start_rebuild_index
@@ -250,13 +255,76 @@ async def patch_rag_settings(
 )
 async def list_model_providers_endpoint(
     kind: str | None = None,
+    active_only: bool = True,
     _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
 ) -> APIResponse[list[ModelProviderResponse]]:
-    providers = await list_model_providers(kind)
+    providers = await list_model_providers(kind, active_only=active_only)
     return success_response(
         data=[ModelProviderResponse.model_validate(p) for p in providers],
         message="Model providers retrieved",
     )
+
+
+@router.post(
+    "/model-providers",
+    response_model=APIResponse[ModelProviderResponse],
+    summary="Add a new LLM/embedding/reranker provider (requires platform.rag_settings.manage)",
+)
+async def create_model_provider_endpoint(
+    payload: CreateModelProviderRequest,
+    _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
+) -> APIResponse[ModelProviderResponse]:
+    provider = await create_model_provider(
+        kind=payload.kind,
+        provider=payload.provider,
+        model_name=payload.model_name,
+        display_name=payload.display_name,
+        base_url=payload.base_url,
+        secret_env_var=payload.secret_env_var,
+        config=payload.config,
+    )
+    return success_response(
+        data=ModelProviderResponse.model_validate(provider), message="Model provider created"
+    )
+
+
+@router.patch(
+    "/model-providers/{provider_id}",
+    response_model=APIResponse[ModelProviderResponse],
+    summary=(
+        "Update or deactivate/reactivate a provider (requires platform.rag_settings.manage). "
+        "kind can't be changed - create a new provider instead."
+    ),
+)
+async def update_model_provider_endpoint(
+    provider_id: str,
+    payload: UpdateModelProviderRequest,
+    _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
+) -> APIResponse[ModelProviderResponse]:
+    # Same model_fields_set reasoning as PATCH /rag-settings - an explicit
+    # null (e.g. clearing base_url) must reach the service layer as None,
+    # not be silently dropped as "unspecified".
+    changed_fields = payload.model_dump(include=payload.model_fields_set)
+    provider = await update_model_provider(provider_id, **changed_fields)
+    return success_response(
+        data=ModelProviderResponse.model_validate(provider), message="Model provider updated"
+    )
+
+
+@router.delete(
+    "/model-providers/{provider_id}",
+    response_model=APIResponse[None],
+    summary=(
+        "Permanently delete a provider that's never been used by any pipeline configuration "
+        "(requires platform.rag_settings.manage). Referenced providers must be deactivated instead."
+    ),
+)
+async def delete_model_provider_endpoint(
+    provider_id: str,
+    _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
+) -> APIResponse[None]:
+    await delete_model_provider(provider_id)
+    return success_response(data=None, message="Model provider deleted")
 
 
 @router.get(

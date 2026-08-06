@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import uuid
 from dataclasses import dataclass
 
@@ -99,6 +100,16 @@ class RuntimeRagConfig:
     # Generation
     llm_provider: str
     llm_model: str
+    # Per-row overrides of this project's global env-configured defaults
+    # (core/config.py's ollama_base_url/grok_base_url/grok_api_key) - None
+    # means "use the global default", the same fallback OllamaProvider/
+    # GrokProvider/OllamaEmbeddings apply. llm_api_key is resolved from the
+    # ModelProvider row's secret_env_var via os.environ *here*, at pipeline
+    # resolution time - the secret itself is never written to the DB (see
+    # ModelProvider's docstring) and this dataclass is the one place it
+    # briefly exists in memory before being handed to the provider client.
+    llm_base_url: str | None
+    llm_api_key: str | None
     llm_temperature: float
     llm_top_p: float
     llm_max_tokens: int | None
@@ -127,6 +138,7 @@ class RuntimeRagConfig:
     semantic_similarity_threshold: float
     embedding_provider: str
     embedding_model: str
+    embedding_base_url: str | None
 
 
 @dataclass(frozen=True)
@@ -325,6 +337,12 @@ def _detail_to_runtime_config(detail: PipelineDetail) -> RuntimeRagConfig:
         index_config_id=detail.index_config.id,
         llm_provider=detail.llm_provider.provider,
         llm_model=detail.llm_provider.model_name,
+        llm_base_url=detail.llm_provider.base_url,
+        llm_api_key=(
+            os.environ.get(detail.llm_provider.secret_env_var)
+            if detail.llm_provider.secret_env_var
+            else None
+        ),
         llm_temperature=detail.generation_config.temperature,
         llm_top_p=detail.generation_config.top_p,
         llm_max_tokens=detail.generation_config.max_tokens,
@@ -351,6 +369,7 @@ def _detail_to_runtime_config(detail: PipelineDetail) -> RuntimeRagConfig:
         semantic_similarity_threshold=detail.index_config.semantic_similarity_threshold,
         embedding_provider=detail.embedding_provider.provider,
         embedding_model=detail.embedding_provider.model_name,
+        embedding_base_url=detail.embedding_provider.base_url,
     )
 
 
@@ -368,12 +387,153 @@ async def get_active_pipeline_detail() -> PipelineDetail:
         return await _load_pipeline_detail(session, pipeline)
 
 
-async def list_model_providers(kind: str | None = None) -> list[ModelProvider]:
+async def list_model_providers(kind: str | None = None, *, active_only: bool = True) -> list[ModelProvider]:
+    """active_only=True (the default) is what every pipeline-config dropdown
+    wants - only offer providers that can actually be selected. The admin
+    provider-management table passes active_only=False so a deactivated row
+    is still visible (and reactivatable), not silently hidden."""
     async with async_session_factory() as session:
-        stmt = select(ModelProvider).where(ModelProvider.is_active.is_(True))
+        stmt = select(ModelProvider)
+        if active_only:
+            stmt = stmt.where(ModelProvider.is_active.is_(True))
         if kind is not None:
             stmt = stmt.where(ModelProvider.kind == kind)
-        return list((await session.execute(stmt.order_by(ModelProvider.provider))).scalars().all())
+        return list(
+            (await session.execute(stmt.order_by(ModelProvider.kind, ModelProvider.provider)))
+            .scalars()
+            .all()
+        )
+
+
+_PROVIDERS_BY_KIND = {
+    "llm": {"ollama", "grok"},
+    "embedding": {"ollama", "sentence_transformers"},
+    "reranker": {"cross_encoder"},
+}
+
+
+def _validate_provider_for_kind(kind: str, provider: str) -> None:
+    if kind not in _PROVIDERS_BY_KIND:
+        raise ServiceError(
+            f"Invalid kind: {kind!r} (must be one of {sorted(_PROVIDERS_BY_KIND)})", status_code=400
+        )
+    if provider not in _PROVIDERS_BY_KIND[kind]:
+        raise ServiceError(
+            f"Invalid provider {provider!r} for kind {kind!r} "
+            f"(must be one of {sorted(_PROVIDERS_BY_KIND[kind])})",
+            status_code=400,
+        )
+
+
+async def create_model_provider(
+    *,
+    kind: str,
+    provider: str,
+    model_name: str,
+    display_name: str | None = None,
+    base_url: str | None = None,
+    secret_env_var: str | None = None,
+    config: dict | None = None,
+) -> ModelProvider:
+    _validate_provider_for_kind(kind, provider)
+    async with async_session_factory() as session:
+        row = ModelProvider(
+            id=str(uuid.uuid4()),
+            kind=kind,
+            provider=provider,
+            model_name=model_name,
+            display_name=display_name,
+            base_url=base_url,
+            secret_env_var=secret_env_var,
+            config=config,
+            is_active=True,
+        )
+        session.add(row)
+        await session.commit()
+        await session.refresh(row)
+        return row
+
+
+async def get_model_provider(provider_id: str) -> ModelProvider:
+    async with async_session_factory() as session:
+        row = await session.get(ModelProvider, provider_id)
+        if row is None:
+            raise ServiceError("Model provider not found", status_code=404)
+        return row
+
+
+# Every field an UpdateModelProviderRequest may set, except kind - kind is
+# deliberately immutable after creation. Changing it out from under a
+# provider that's already pinned by a GenerationConfig/RetrievalConfig/
+# IndexConfig as (say) an embedding provider would silently make that
+# historical row nonsensical - create a new row instead.
+_UPDATABLE_PROVIDER_FIELDS = {
+    "provider", "model_name", "display_name", "base_url", "secret_env_var", "config", "is_active",
+}
+
+
+_NULLABLE_PROVIDER_FIELDS = {"display_name", "base_url", "secret_env_var", "config"}
+
+
+async def update_model_provider(provider_id: str, **changes: object) -> ModelProvider:
+    unknown = set(changes) - _UPDATABLE_PROVIDER_FIELDS
+    if unknown:
+        raise ServiceError(f"Cannot update field(s): {sorted(unknown)}", status_code=400)
+    for field, value in changes.items():
+        if value is None and field not in _NULLABLE_PROVIDER_FIELDS:
+            raise ServiceError(f"{field} cannot be null", status_code=400)
+
+    async with async_session_factory() as session:
+        row = await session.get(ModelProvider, provider_id)
+        if row is None:
+            raise ServiceError("Model provider not found", status_code=404)
+
+        if "provider" in changes:
+            new_provider = changes["provider"]
+            assert isinstance(new_provider, str)
+            _validate_provider_for_kind(row.kind, new_provider)
+
+        for field, value in changes.items():
+            setattr(row, field, value)
+        await session.commit()
+        await session.refresh(row)
+        return row
+
+
+async def delete_model_provider(provider_id: str) -> None:
+    """Hard delete - only permitted when nothing references this row, past
+    or present. GenerationConfig/IndexConfig already enforce this at the DB
+    level (ondelete=RESTRICT), but RetrievalConfig.reranker_provider_id is
+    ondelete=SET NULL (reranking-disabled is a legitimate NULL state - see
+    RetrievalConfig's docstring), which would otherwise let a delete
+    silently erase which reranker an old pipeline version actually used.
+    Checking all three explicitly, uniformly, up front gives one consistent
+    409 instead of two different DB-constraint failures plus one silent
+    data loss."""
+    async with async_session_factory() as session:
+        row = await session.get(ModelProvider, provider_id)
+        if row is None:
+            raise ServiceError("Model provider not found", status_code=404)
+
+        gen_ref = select(GenerationConfig.id).where(GenerationConfig.llm_provider_id == provider_id).limit(1)
+        idx_ref = select(IndexConfig.id).where(IndexConfig.embedding_provider_id == provider_id).limit(1)
+        ret_ref = (
+            select(RetrievalConfig.id).where(RetrievalConfig.reranker_provider_id == provider_id).limit(1)
+        )
+        in_use = (
+            (await session.execute(gen_ref)).scalar_one_or_none()
+            or (await session.execute(idx_ref)).scalar_one_or_none()
+            or (await session.execute(ret_ref)).scalar_one_or_none()
+        )
+        if in_use:
+            raise ServiceError(
+                "This provider is referenced by an existing (or past) pipeline configuration and "
+                "can't be deleted - deactivate it instead.",
+                status_code=409,
+            )
+
+        await session.delete(row)
+        await session.commit()
 
 
 _PROMPT_ROLES = {"system", "rewrite", "compression", "classification", "citation"}

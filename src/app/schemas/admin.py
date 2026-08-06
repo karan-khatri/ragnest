@@ -52,7 +52,38 @@ class ModelProviderResponse(BaseModel):
     provider: str
     model_name: str
     display_name: str | None
+    base_url: str | None
+    secret_env_var: str | None
+    config: dict | None
     is_active: bool
+    created_at: datetime
+
+
+class CreateModelProviderRequest(BaseModel):
+    kind: str  # "llm" | "embedding" | "reranker" - immutable after creation
+    provider: str
+    model_name: str
+    display_name: str | None = None
+    base_url: str | None = None
+    # Names an env var holding the API key (e.g. "GROK_API_KEY") - the key
+    # itself is never sent to or stored by this API. See ModelProvider's
+    # docstring (db/models.py).
+    secret_env_var: str | None = None
+    config: dict | None = None
+
+
+class UpdateModelProviderRequest(BaseModel):
+    """All-optional PATCH, same present-vs-absent semantics as
+    UpdateRagSettingsRequest - kind is deliberately not editable here, see
+    update_model_provider()'s docstring."""
+
+    provider: str | None = None
+    model_name: str | None = None
+    display_name: str | None = None
+    base_url: str | None = None
+    secret_env_var: str | None = None
+    config: dict | None = None
+    is_active: bool | None = None
 
 
 class RagSettingsResponse(BaseModel):

@@ -32,26 +32,33 @@ async def collect_response(
 
 # Manual cache keyed by the actual runtime config (not @lru_cache, which
 # would never invalidate) - only reconstructs the provider when an admin has
-# actually changed llm_provider/llm_model via /admin/rag-settings. See
-# docs/DECISIONS.md.
-_cached_key: tuple[str, str] | None = None
+# actually changed llm_provider/llm_model (or its base_url/key) via
+# /admin/rag-settings or /admin/model-providers. See docs/DECISIONS.md.
+_cached_key: tuple[str, str, str | None, str | None] | None = None
 _cached_instance: LLMProvider | None = None
 
 
 def get_llm_provider(provider: str | None = None, model: str | None = None) -> LLMProvider:
     """provider/model let a caller override the platform default (e.g. a
     conversation's per-message model choice, see services/rag.py) - omit
-    either to fall back to the current runtime settings."""
+    either to fall back to the current runtime settings. An override here is
+    a raw provider/model string, not a ModelProvider row id, so there's no
+    base_url/secret to resolve for it - it always uses this project's global
+    env-configured default for that provider (same as before per-provider
+    base_url/secret_env_var existed)."""
     global _cached_key, _cached_instance
     settings = get_runtime_settings()
+    is_override = provider is not None or model is not None
     resolved_provider = provider or settings.llm_provider
     resolved_model = model or settings.llm_model
-    key = (resolved_provider, resolved_model)
+    base_url = None if is_override else settings.llm_base_url
+    api_key = None if is_override else settings.llm_api_key
+    key = (resolved_provider, resolved_model, base_url, api_key)
     if key != _cached_key:
         if resolved_provider == "ollama":
-            _cached_instance = OllamaProvider(resolved_model)
+            _cached_instance = OllamaProvider(resolved_model, base_url=base_url)
         elif resolved_provider == "grok":
-            _cached_instance = GrokProvider(resolved_model)
+            _cached_instance = GrokProvider(resolved_model, base_url=base_url, api_key=api_key)
         else:
             raise ValueError(f"Unsupported LLM provider: {resolved_provider}")
         _cached_key = key

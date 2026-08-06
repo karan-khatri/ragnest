@@ -12,12 +12,12 @@ from app.services.llm.base import LLMProvider
 class GrokProvider(LLMProvider):
     """xAI's Grok, via its OpenAI-compatible chat completions API."""
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, base_url: str | None = None, api_key: str | None = None) -> None:
         settings = get_settings()
         self._model = model
         self._client = httpx.AsyncClient(
-            base_url=settings.grok_base_url,
-            headers={"Authorization": f"Bearer {settings.grok_api_key}"},
+            base_url=base_url or settings.grok_base_url,
+            headers={"Authorization": f"Bearer {api_key or settings.grok_api_key}"},
             timeout=120.0,
         )
 

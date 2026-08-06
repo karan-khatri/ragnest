@@ -22,6 +22,8 @@ def _fake_runtime(**overrides: object) -> RuntimeRagConfig:
         "index_config_id": "index-config-1",
         "llm_provider": "ollama",
         "llm_model": "llama3.2",
+        "llm_base_url": None,
+        "llm_api_key": None,
         "llm_temperature": 0.7,
         "llm_top_p": 1.0,
         "llm_max_tokens": None,
@@ -48,6 +50,7 @@ def _fake_runtime(**overrides: object) -> RuntimeRagConfig:
         "semantic_similarity_threshold": 0.6,
         "embedding_provider": "ollama",
         "embedding_model": "mxbai-embed-large",
+        "embedding_base_url": None,
     }
     defaults.update(overrides)
     return RuntimeRagConfig(**defaults)  # type: ignore[arg-type]

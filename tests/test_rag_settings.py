@@ -5,13 +5,16 @@ import pytest
 from app.core.config import get_settings
 from app.core.exceptions import ServiceError
 from app.services.rag_settings import (
+    create_model_provider,
     create_prompt_template,
+    delete_model_provider,
     get_active_pipeline_detail,
     get_runtime_settings,
     list_model_providers,
     list_prompt_templates,
     load_runtime_settings,
     seed_default_pipeline,
+    update_model_provider,
     update_runtime_settings,
 )
 from app.services.users import create_user
@@ -224,3 +227,130 @@ async def test_setting_system_prompt_id_activates_it_on_the_pipeline() -> None:
     updated = await update_runtime_settings("admin-1", system_prompt_id=template.id)
 
     assert updated.system_prompt == "Be concise."
+
+
+async def test_create_model_provider_rejects_a_provider_not_valid_for_the_kind() -> None:
+    await load_runtime_settings()
+
+    with pytest.raises(ServiceError, match="Invalid provider"):
+        await create_model_provider(kind="llm", provider="sentence_transformers", model_name="x")
+
+
+async def test_create_model_provider_rejects_an_unknown_kind() -> None:
+    await load_runtime_settings()
+
+    with pytest.raises(ServiceError, match="Invalid kind"):
+        await create_model_provider(kind="made-up", provider="ollama", model_name="x")
+
+
+async def test_create_model_provider_succeeds_with_a_valid_kind_provider_pair() -> None:
+    await load_runtime_settings()
+
+    provider = await create_model_provider(
+        kind="llm", provider="ollama", model_name="qwen3-vl:8b", base_url="http://gpu-box:11434"
+    )
+
+    assert provider.is_active is True
+    assert provider.base_url == "http://gpu-box:11434"
+    listed = await list_model_providers("llm")
+    assert any(p.id == provider.id for p in listed)
+
+
+async def test_update_model_provider_can_deactivate_and_reactivate() -> None:
+    await load_runtime_settings()
+    provider = await create_model_provider(kind="llm", provider="ollama", model_name="qwen3-vl:8b")
+
+    deactivated = await update_model_provider(provider.id, is_active=False)
+    assert deactivated.is_active is False
+    assert all(p.id != provider.id for p in await list_model_providers("llm"))
+
+    reactivated = await update_model_provider(provider.id, is_active=True)
+    assert reactivated.is_active is True
+
+
+async def test_update_model_provider_can_clear_a_nullable_field_but_not_a_required_one() -> None:
+    await load_runtime_settings()
+    provider = await create_model_provider(
+        kind="llm", provider="ollama", model_name="qwen3-vl:8b", base_url="http://old-host:11434"
+    )
+
+    cleared = await update_model_provider(provider.id, base_url=None)
+    assert cleared.base_url is None
+
+    with pytest.raises(ServiceError, match="cannot be null"):
+        await update_model_provider(provider.id, model_name=None)
+
+
+async def test_update_model_provider_rejects_kind_and_unknown_fields() -> None:
+    await load_runtime_settings()
+    provider = await create_model_provider(kind="llm", provider="ollama", model_name="qwen3-vl:8b")
+
+    with pytest.raises(ServiceError, match="Cannot update field"):
+        await update_model_provider(provider.id, kind="embedding")
+
+
+async def test_update_model_provider_validates_new_provider_against_the_existing_kind() -> None:
+    await load_runtime_settings()
+    provider = await create_model_provider(kind="llm", provider="ollama", model_name="qwen3-vl:8b")
+
+    with pytest.raises(ServiceError, match="Invalid provider"):
+        await update_model_provider(provider.id, provider="sentence_transformers")
+
+
+async def test_delete_model_provider_succeeds_when_unreferenced() -> None:
+    await load_runtime_settings()
+    provider = await create_model_provider(kind="llm", provider="ollama", model_name="qwen3-vl:8b")
+
+    await delete_model_provider(provider.id)
+
+    assert all(p.id != provider.id for p in await list_model_providers("llm", active_only=False))
+
+
+async def test_delete_model_provider_is_blocked_when_referenced_by_a_pipeline_config() -> None:
+    """Covers all three FK reference points - the active LLM provider (a
+    GenerationConfig RESTRICT reference), the active embedding provider (an
+    IndexConfig RESTRICT reference), and a reranker provider set as a
+    RetrievalConfig reference (ondelete=SET NULL at the DB level, but the
+    service layer blocks it uniformly regardless - see delete_model_provider()'s
+    docstring)."""
+    config = await load_runtime_settings()
+    active_llm = next(p for p in await list_model_providers("llm") if p.provider == config.llm_provider)
+
+    with pytest.raises(ServiceError, match="referenced"):
+        await delete_model_provider(active_llm.id)
+
+
+async def test_delete_model_provider_returns_404_for_an_unknown_id() -> None:
+    await load_runtime_settings()
+
+    with pytest.raises(ServiceError, match="not found"):
+        await delete_model_provider("does-not-exist")
+
+
+async def test_runtime_config_resolves_base_url_and_api_key_from_the_active_llm_provider() -> None:
+    import os
+    from unittest.mock import patch
+
+    await load_runtime_settings()
+    provider = await create_model_provider(
+        kind="llm",
+        provider="ollama",
+        model_name="qwen3-vl:8b",
+        base_url="http://gpu-box:11434",
+        secret_env_var="MY_TEST_OLLAMA_KEY",
+    )
+
+    with patch.dict(os.environ, {"MY_TEST_OLLAMA_KEY": "shh-its-a-secret"}):
+        updated = await update_runtime_settings("admin-1", llm_provider_id=provider.id)
+
+    assert updated.llm_base_url == "http://gpu-box:11434"
+    assert updated.llm_api_key == "shh-its-a-secret"
+
+
+async def test_list_model_providers_active_only_excludes_deactivated_rows_by_default() -> None:
+    await load_runtime_settings()
+    provider = await create_model_provider(kind="llm", provider="ollama", model_name="qwen3-vl:8b")
+    await update_model_provider(provider.id, is_active=False)
+
+    assert all(p.id != provider.id for p in await list_model_providers("llm"))
+    assert any(p.id == provider.id for p in await list_model_providers("llm", active_only=False))

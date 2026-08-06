@@ -12,8 +12,9 @@ __all__ = ["EmbeddingError", "EmbeddingProvider", "get_embeddings"]
 # Manual cache keyed by the actual runtime config (not @lru_cache, which
 # would never invalidate) - only reconstructs the provider (and reloads the
 # model, for sentence_transformers) when an admin has actually changed
-# embedding_provider/the relevant model name via /admin/rag-settings.
-_cached_key: tuple[str, str] | None = None
+# embedding_provider/the relevant model name (or its base_url) via
+# /admin/rag-settings or /admin/model-providers.
+_cached_key: tuple[str, str, str | None] | None = None
 _cached_instance: EmbeddingProvider | None = None
 
 
@@ -26,12 +27,14 @@ async def get_embeddings() -> EmbeddingProvider:
     request for the duration."""
     global _cached_key, _cached_instance
     settings = get_runtime_settings()
-    key = (settings.embedding_provider, settings.embedding_model)
+    key = (settings.embedding_provider, settings.embedding_model, settings.embedding_base_url)
 
     if key != _cached_key:
         previous_instance = _cached_instance
         if settings.embedding_provider == "ollama":
-            _cached_instance = await asyncio.to_thread(OllamaEmbeddings, settings.embedding_model)
+            _cached_instance = await asyncio.to_thread(
+                OllamaEmbeddings, settings.embedding_model, settings.embedding_base_url
+            )
         elif settings.embedding_provider == "sentence_transformers":
             _cached_instance = await asyncio.to_thread(
                 SentenceTransformerEmbeddings, settings.embedding_model

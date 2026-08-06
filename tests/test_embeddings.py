@@ -55,7 +55,9 @@ async def test_sentence_transformer_embed_returns_vector() -> None:
 
 async def test_get_embeddings_returns_ollama_for_default_setting() -> None:
     _reset_cache()
-    fake_settings = MagicMock(embedding_provider="ollama", ollama_embedding_model="mxbai-embed-large")
+    fake_settings = MagicMock(
+        embedding_provider="ollama", ollama_embedding_model="mxbai-embed-large", embedding_base_url=None
+    )
 
     with patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings):
         provider = await get_embeddings()
@@ -83,7 +85,7 @@ async def test_get_embeddings_returns_sentence_transformers_when_configured() ->
 
 async def test_get_embeddings_raises_for_unsupported_provider() -> None:
     _reset_cache()
-    fake_settings = MagicMock(embedding_provider="made-up-provider")
+    fake_settings = MagicMock(embedding_provider="made-up-provider", embedding_base_url=None)
 
     with patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings):
         with pytest.raises(ValueError, match="Unsupported embedding provider"):
@@ -94,7 +96,9 @@ async def test_get_embeddings_raises_for_unsupported_provider() -> None:
 
 async def test_get_embeddings_reuses_the_cached_instance_when_config_is_unchanged() -> None:
     _reset_cache()
-    fake_settings = MagicMock(embedding_provider="ollama", ollama_embedding_model="mxbai-embed-large")
+    fake_settings = MagicMock(
+        embedding_provider="ollama", ollama_embedding_model="mxbai-embed-large", embedding_base_url=None
+    )
 
     with patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings):
         first = await get_embeddings()
@@ -109,8 +113,12 @@ async def test_get_embeddings_closes_the_outgoing_instance_on_a_config_change() 
     open httpx.AsyncClient, and nothing used to call close() on the instance
     being replaced when an admin changed embedding settings."""
     _reset_cache()
-    settings_a = MagicMock(embedding_provider="ollama", ollama_embedding_model="mxbai-embed-large")
-    settings_b = MagicMock(embedding_provider="ollama", ollama_embedding_model="a-different-model")
+    settings_a = MagicMock(
+        embedding_provider="ollama", ollama_embedding_model="mxbai-embed-large", embedding_base_url=None
+    )
+    settings_b = MagicMock(
+        embedding_provider="ollama", ollama_embedding_model="a-different-model", embedding_base_url=None
+    )
 
     with patch("app.services.embeddings.get_runtime_settings", return_value=settings_a):
         first = await get_embeddings()
