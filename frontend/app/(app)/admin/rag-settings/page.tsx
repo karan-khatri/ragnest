@@ -1,196 +1,175 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { Skeleton } from "@/components/ui/skeleton"
-import { type UpdateRagSettings, useRagSettings, useUpdateRagSettings } from "@/features/admin/api"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { useModelProviders, useRagSettings, useUpdateRagSettings } from "@/features/admin/api"
+import { GeneralTab } from "@/features/admin/rag-settings/general-tab"
+import { IndexingTab } from "@/features/admin/rag-settings/indexing-tab"
+import { INDEX_AFFECTING_FIELDS, type Draft } from "@/features/admin/rag-settings/draft"
+import { RetrievalTab } from "@/features/admin/rag-settings/retrieval-tab"
 import { useAuthStore } from "@/features/auth/store"
-
-const selectClassName =
-  "h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
 
 export default function RagSettingsPage() {
   const currentUser = useAuthStore((state) => state.user)
   const { data: settings, isLoading, error } = useRagSettings()
+  const { data: llmProviders = [] } = useModelProviders("llm")
+  const { data: embeddingProviders = [] } = useModelProviders("embedding")
+  const { data: rerankerProviders = [] } = useModelProviders("reranker")
   const updateSettings = useUpdateRagSettings()
 
-  const [form, setForm] = useState<UpdateRagSettings | null>(null)
-
-  useEffect(() => {
-    if (settings) {
-      setForm({
-        llm_provider: settings.llm_provider,
-        llm_model: settings.llm_model,
-        chunking_strategy: settings.chunking_strategy,
-        embedding_provider: settings.embedding_provider,
-        ollama_embedding_model: settings.ollama_embedding_model,
-        st_embedding_model: settings.st_embedding_model,
-        reranker_provider: settings.reranker_provider,
-        rag_reranker_model: settings.rag_reranker_model,
-      })
-    }
-  }, [settings])
+  const [draft, setDraft] = useState<Draft>({})
 
   if (currentUser && !currentUser.permissions.includes("platform.rag_settings.manage")) {
     return (
-      <div className="mx-auto w-full max-w-2xl px-6 py-8">
-        <p className="text-sm text-muted-foreground">
-          You don&apos;t have access to this page.
-        </p>
+      <div className="mx-auto w-full max-w-3xl px-6 py-8">
+        <p className="text-sm text-muted-foreground">You don&apos;t have access to this page.</p>
       </div>
     )
   }
 
-  function field<K extends keyof UpdateRagSettings>(key: K, value: UpdateRagSettings[K]) {
-    setForm((prev) => (prev ? { ...prev, [key]: value } : prev))
+  function setField<K extends keyof Draft>(key: K, value: Draft[K]) {
+    setDraft((prev) => ({ ...prev, [key]: value }))
   }
 
-  function handleSave() {
-    if (!form) return
-    updateSettings.mutate(form, {
-      onSuccess: (updated) => {
-        toast.success("RAG settings updated - takes effect immediately, no restart needed.")
-        if (updated.warning) toast.warning(updated.warning)
-      },
-      onError: (err) => toast.error(err instanceof Error ? err.message : "Update failed"),
-    })
+  const isDirty = Object.keys(draft).length > 0
+  const indexFieldsChanged = Object.keys(draft).filter((key) =>
+    INDEX_AFFECTING_FIELDS.has(key as keyof Draft),
+  )
+
+  async function save() {
+    try {
+      const updated = await updateSettings.mutateAsync(draft)
+      setDraft({})
+      toast.success("AI Pipeline settings updated - takes effect immediately, no restart needed.")
+      if (updated.warning) toast.warning(updated.warning)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not save changes")
+    }
   }
 
   return (
-    <div className="mx-auto w-full max-w-2xl px-6 py-8">
-      <h1 className="mb-1 text-lg font-semibold tracking-tight text-foreground">RAG Settings</h1>
-      <p className="mb-6 text-sm text-muted-foreground">
-        Change the active LLM, chunking strategy, embedding model, and reranker at runtime - takes
-        effect on the next request, no restart required. Only visible to admins.
-      </p>
-
-      {isLoading || !form ? (
-        <div className="flex flex-col gap-2">
-          <Skeleton className="h-10 w-full" />
-          <Skeleton className="h-10 w-full" />
-          <Skeleton className="h-10 w-full" />
+    <TooltipProvider>
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-8 pb-24">
+        <div>
+          <h1 className="mb-1 text-lg font-semibold tracking-tight text-foreground">AI Pipeline</h1>
+          <p className="text-sm text-muted-foreground">
+            Configure the retrieval and generation pipeline every conversation runs against. Changes
+            apply immediately - editing a setting versions the pipeline rather than mutating it in
+            place, so nothing here is destructive.
+          </p>
         </div>
-      ) : error ? (
-        <p className="text-sm text-destructive">
-          {error instanceof Error ? error.message : "Could not load RAG settings."}
-        </p>
-      ) : (
-        <div className="flex flex-col gap-6 rounded-xl border border-border p-5">
-          <section className="flex flex-col gap-3">
-            <h2 className="text-sm font-semibold text-foreground">Chat LLM</h2>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="llm_provider">Provider</Label>
-              <select
-                id="llm_provider"
-                className={selectClassName}
-                value={form.llm_provider ?? ""}
-                onChange={(e) => field("llm_provider", e.target.value)}
-              >
-                <option value="ollama">ollama</option>
-                <option value="grok">grok</option>
-              </select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="llm_model">Model</Label>
-              <Input
-                id="llm_model"
-                value={form.llm_model ?? ""}
-                onChange={(e) => field("llm_model", e.target.value)}
-              />
-            </div>
-          </section>
 
-          <section className="flex flex-col gap-3 border-t border-border/60 pt-4">
-            <h2 className="text-sm font-semibold text-foreground">Chunking</h2>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="chunking_strategy">Strategy</Label>
-              <select
-                id="chunking_strategy"
-                className={selectClassName}
-                value={form.chunking_strategy ?? ""}
-                onChange={(e) => field("chunking_strategy", e.target.value)}
-              >
-                <option value="char">char</option>
-                <option value="semantic">semantic</option>
-              </select>
-            </div>
-          </section>
-
-          <section className="flex flex-col gap-3 border-t border-border/60 pt-4">
-            <h2 className="text-sm font-semibold text-foreground">Embeddings</h2>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="embedding_provider">Provider</Label>
-              <select
-                id="embedding_provider"
-                className={selectClassName}
-                value={form.embedding_provider ?? ""}
-                onChange={(e) => field("embedding_provider", e.target.value)}
-              >
-                <option value="ollama">ollama</option>
-                <option value="sentence_transformers">sentence_transformers</option>
-              </select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="ollama_embedding_model">Ollama embedding model</Label>
-              <Input
-                id="ollama_embedding_model"
-                value={form.ollama_embedding_model ?? ""}
-                onChange={(e) => field("ollama_embedding_model", e.target.value)}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="st_embedding_model">sentence-transformers model</Label>
-              <Input
-                id="st_embedding_model"
-                value={form.st_embedding_model ?? ""}
-                onChange={(e) => field("st_embedding_model", e.target.value)}
-              />
-            </div>
+        {isLoading || !settings ? (
+          <div className="flex flex-col gap-2">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+        ) : error ? (
+          <p className="text-sm text-destructive">
+            {error instanceof Error ? error.message : "Could not load AI Pipeline settings."}
+          </p>
+        ) : (
+          <>
             <p className="text-xs text-muted-foreground">
-              Changing the embedding provider means existing documents won&apos;t match new
-              queries until re-ingested - vectors from a different model aren&apos;t comparable.
+              Active pipeline: <span className="font-medium text-foreground">{settings.pipeline_name}</span>{" "}
+              (v{settings.pipeline_version}) - last updated {new Date(settings.updated_at).toLocaleString()}
+              {settings.updated_by ? ` by user ${settings.updated_by}` : ""}
             </p>
-          </section>
 
-          <section className="flex flex-col gap-3 border-t border-border/60 pt-4">
-            <h2 className="text-sm font-semibold text-foreground">Reranker</h2>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="reranker_provider">Provider</Label>
-              <select
-                id="reranker_provider"
-                className={selectClassName}
-                value={form.reranker_provider ?? ""}
-                onChange={(e) => field("reranker_provider", e.target.value)}
-              >
-                <option value="cross_encoder">cross_encoder</option>
-                <option value="none">none (skip reranking)</option>
-              </select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="rag_reranker_model">Cross-encoder model</Label>
-              <Input
-                id="rag_reranker_model"
-                value={form.rag_reranker_model ?? ""}
-                onChange={(e) => field("rag_reranker_model", e.target.value)}
-              />
-            </div>
-          </section>
+            <Tabs defaultValue="general">
+              <TabsList>
+                <TabsTrigger value="general">General</TabsTrigger>
+                <TabsTrigger value="retrieval">Retrieval</TabsTrigger>
+                <TabsTrigger value="indexing">Indexing</TabsTrigger>
+                <TabsTrigger value="monitoring">Monitoring</TabsTrigger>
+                <TabsTrigger value="evaluation">Evaluation</TabsTrigger>
+              </TabsList>
 
-          <div className="flex items-center justify-between border-t border-border/60 pt-4">
-            <p className="text-xs text-muted-foreground">
-              Last updated {new Date(settings!.updated_at).toLocaleString()}
-              {settings!.updated_by ? ` by user ${settings!.updated_by}` : ""}
+              <TabsContent value="general">
+                <GeneralTab settings={settings} draft={draft} setField={setField} llmProviders={llmProviders} />
+              </TabsContent>
+
+              <TabsContent value="retrieval">
+                <RetrievalTab
+                  settings={settings}
+                  draft={draft}
+                  setField={setField}
+                  rerankerProviders={rerankerProviders}
+                />
+              </TabsContent>
+
+              <TabsContent value="indexing">
+                <IndexingTab
+                  settings={settings}
+                  draft={draft}
+                  setField={setField}
+                  embeddingProviders={embeddingProviders}
+                />
+              </TabsContent>
+
+              <TabsContent value="monitoring">
+                <ComingSoon
+                  title="Monitoring"
+                  description="Latency, token usage, and retrieval-quality dashboards for this pipeline are planned but not built yet."
+                />
+              </TabsContent>
+
+              <TabsContent value="evaluation">
+                <ComingSoon
+                  title="Evaluation"
+                  description="Running eval sets against pipeline versions and comparing results is planned but not built yet."
+                />
+              </TabsContent>
+            </Tabs>
+          </>
+        )}
+      </div>
+
+      {isDirty ? (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-background/95 backdrop-blur-sm">
+          <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-4 px-6 py-3">
+            <p className="text-sm text-muted-foreground">
+              {Object.keys(draft).length} unsaved change{Object.keys(draft).length === 1 ? "" : "s"}
+              {indexFieldsChanged.length > 0 ? " - includes indexing settings" : ""}
             </p>
-            <Button onClick={handleSave} disabled={updateSettings.isPending}>
-              {updateSettings.isPending ? "Saving..." : "Save changes"}
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" onClick={() => setDraft({})} disabled={updateSettings.isPending}>
+                Discard
+              </Button>
+              {indexFieldsChanged.length > 0 ? (
+                <ConfirmDialog
+                  trigger={<Button disabled={updateSettings.isPending}>Save changes</Button>}
+                  title="Save indexing changes?"
+                  description="This changes how future documents are indexed. Existing documents keep their current chunks/embeddings until you rebuild the index on the Indexing tab."
+                  confirmLabel="Save changes"
+                  confirmVariant="default"
+                  onConfirm={save}
+                />
+              ) : (
+                <Button onClick={() => void save()} disabled={updateSettings.isPending}>
+                  {updateSettings.isPending ? "Saving..." : "Save changes"}
+                </Button>
+              )}
+            </div>
           </div>
         </div>
-      )}
+      ) : null}
+    </TooltipProvider>
+  )
+}
+
+function ComingSoon({ title, description }: { title: string; description: string }) {
+  return (
+    <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border px-6 py-12 text-center">
+      <p className="text-sm font-medium text-foreground">{title}</p>
+      <p className="max-w-sm text-sm text-muted-foreground">{description}</p>
     </div>
   )
 }

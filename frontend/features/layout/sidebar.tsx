@@ -109,7 +109,7 @@ export function Sidebar() {
               ? [{ label: "Roles", href: "/admin/roles", icon: KeyRound }]
               : []),
             ...(user?.permissions.includes("platform.rag_settings.manage")
-              ? [{ label: "RAG Settings", href: "/admin/rag-settings", icon: Settings }]
+              ? [{ label: "AI Pipeline", href: "/admin/rag-settings", icon: Settings }]
               : []),
             ...(user?.permissions.includes("platform.users.manage")
               ? [{ label: "Audit Log", href: "/admin/audit-log", icon: ListOrdered }]

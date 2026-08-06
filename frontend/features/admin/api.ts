@@ -9,6 +9,9 @@ export type AdminUser = components["schemas"]["AdminUserResponse"]
 export type AdminWorkspace = components["schemas"]["AdminWorkspaceResponse"]
 export type RagSettings = components["schemas"]["RagSettingsResponse"]
 export type UpdateRagSettings = components["schemas"]["UpdateRagSettingsRequest"]
+export type ModelProvider = components["schemas"]["ModelProviderResponse"]
+export type PromptTemplate = components["schemas"]["PromptTemplateResponse"]
+export type RebuildIndexStatus = components["schemas"]["RebuildIndexStatusResponse"]
 export type RoleChangeAuditEntry = components["schemas"]["RoleChangeAuditResponse"]
 export type Permission = components["schemas"]["PermissionResponse"]
 export type Role = components["schemas"]["RoleResponse"]
@@ -211,6 +214,74 @@ export function useUpdateRagSettings() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["admin", "rag-settings"] })
+    },
+  })
+}
+
+export function useModelProviders(kind?: string) {
+  return useQuery({
+    queryKey: ["admin", "model-providers", kind ?? "all"],
+    queryFn: async (): Promise<ModelProvider[]> => {
+      const response = await api.GET("/api/v1/admin/model-providers", {
+        params: { query: { kind } },
+      })
+      return unwrap(response, "Could not load model providers")
+    },
+    staleTime: Infinity,
+  })
+}
+
+export function usePromptTemplates(role?: string) {
+  return useQuery({
+    queryKey: ["admin", "prompt-templates", role ?? "all"],
+    queryFn: async (): Promise<PromptTemplate[]> => {
+      const response = await api.GET("/api/v1/admin/prompt-templates", {
+        params: { query: { role } },
+      })
+      return unwrap(response, "Could not load prompt templates")
+    },
+  })
+}
+
+export function useCreatePromptTemplate() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (payload: {
+      role: string
+      name: string
+      content: string
+    }): Promise<PromptTemplate> => {
+      const response = await api.POST("/api/v1/admin/prompt-templates", { body: payload })
+      return unwrap(response, "Could not create prompt template")
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "prompt-templates"] })
+    },
+  })
+}
+
+export function useRebuildIndexStatus() {
+  return useQuery({
+    queryKey: ["admin", "rebuild-index-status"],
+    queryFn: async (): Promise<RebuildIndexStatus> => {
+      const response = await api.GET("/api/v1/admin/rag-settings/rebuild-index")
+      return unwrap(response, "Could not load rebuild status")
+    },
+    // Poll every 2s while a rebuild is running, so progress updates without
+    // the admin needing to refresh; stop once it's idle/completed.
+    refetchInterval: (query) => (query.state.data?.status === "running" ? 2000 : false),
+  })
+}
+
+export function useStartRebuildIndex() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (): Promise<RebuildIndexStatus> => {
+      const response = await api.POST("/api/v1/admin/rag-settings/rebuild-index")
+      return unwrap(response, "Could not start index rebuild")
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "rebuild-index-status"] })
     },
   })
 }

@@ -18,6 +18,7 @@ interface ConfirmDialogProps {
   title: string
   description: string
   confirmLabel?: string
+  confirmVariant?: React.ComponentProps<typeof Button>["variant"]
   onConfirm: () => Promise<void> | void
 }
 
@@ -26,6 +27,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = "Delete",
+  confirmVariant = "destructive",
   onConfirm,
 }: ConfirmDialogProps) {
   const [open, setOpen] = useState(false)
@@ -53,7 +55,7 @@ export function ConfirmDialog({
           <Button variant="outline" onClick={() => setOpen(false)} disabled={isConfirming}>
             Cancel
           </Button>
-          <Button variant="destructive" onClick={() => void handleConfirm()} disabled={isConfirming}>
+          <Button variant={confirmVariant} onClick={() => void handleConfirm()} disabled={isConfirming}>
             {isConfirming ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
             {confirmLabel}
           </Button>

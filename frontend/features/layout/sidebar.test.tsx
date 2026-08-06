@@ -51,7 +51,7 @@ describe("Sidebar RBAC-gated navigation", () => {
 
     expect(screen.queryByRole("link", { name: /admin/i })).not.toBeInTheDocument()
     expect(screen.queryByRole("link", { name: /roles/i })).not.toBeInTheDocument()
-    expect(screen.queryByRole("link", { name: /rag settings/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: /ai pipeline/i })).not.toBeInTheDocument()
     expect(screen.queryByRole("link", { name: /audit log/i })).not.toBeInTheDocument()
 
     // The always-visible items are still there.
@@ -63,7 +63,7 @@ describe("Sidebar RBAC-gated navigation", () => {
     setUser(["platform.rag_settings.manage"])
     render(<Sidebar />)
 
-    expect(screen.getByRole("link", { name: /rag settings/i })).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: /ai pipeline/i })).toBeInTheDocument()
     expect(screen.queryByRole("link", { name: /^admin$/i })).not.toBeInTheDocument()
     expect(screen.queryByRole("link", { name: /roles/i })).not.toBeInTheDocument()
     expect(screen.queryByRole("link", { name: /audit log/i })).not.toBeInTheDocument()
@@ -79,7 +79,7 @@ describe("Sidebar RBAC-gated navigation", () => {
 
     expect(screen.getByRole("link", { name: /^admin$/i })).toBeInTheDocument()
     expect(screen.getByRole("link", { name: /roles/i })).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: /rag settings/i })).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: /ai pipeline/i })).toBeInTheDocument()
     expect(screen.getByRole("link", { name: /audit log/i })).toBeInTheDocument()
   })
 })
