@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import get_current_user
-from app.core.config import AVAILABLE_LLM_MODELS
 from app.core.exceptions import ServiceError
 from app.core.responses import success_response
 from app.db.models import User
@@ -34,6 +33,7 @@ from app.services.conversations import (
     update_title,
 )
 from app.services.rag import ChatResult, generate_conversation_title, stream_chat_response
+from app.services.rag_settings import list_model_providers
 from app.services.workspaces import is_member
 
 logger = logging.getLogger(__name__)
@@ -136,8 +136,21 @@ async def patch_conversation(
 async def list_llm_models(
     user: User = Depends(get_current_user),
 ) -> APIResponse[list[LLMModelOption]]:
+    # Reads the same ModelProvider registry admins manage under
+    # /admin/model-providers (kind="llm", active only) - there is exactly
+    # one place a model becomes selectable anywhere in the app now, not a
+    # separate hardcoded list an admin action silently didn't reach. See
+    # docs/DECISIONS.md.
+    providers = await list_model_providers(kind="llm")
     return success_response(
-        data=[LLMModelOption(**option) for option in AVAILABLE_LLM_MODELS],
+        data=[
+            LLMModelOption(
+                provider=p.provider,
+                model=p.model_name,
+                label=p.display_name or f"{p.model_name} ({p.provider})",
+            )
+            for p in providers
+        ],
         message="Models retrieved",
     )
 

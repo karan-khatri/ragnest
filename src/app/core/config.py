@@ -93,12 +93,3 @@ def enforce_production_safety(settings: Settings) -> None:
             "Refusing to start: APP_ENV is not 'development' but JWT_SECRET_KEY is still the "
             "insecure default. Set a real secret via the JWT_SECRET_KEY environment variable."
         )
-
-
-# A curated menu for the per-conversation model picker (GET /llm-models) -
-# deliberately not free text like the admin RAG-settings fields, since this
-# is the everyday chat UI. Add an entry here to make a model selectable.
-AVAILABLE_LLM_MODELS: list[dict[str, str]] = [
-    {"provider": "ollama", "model": "llama3.2", "label": "Llama 3.2 (local, via Ollama)"},
-    {"provider": "grok", "model": "grok-4", "label": "Grok 4"},
-]

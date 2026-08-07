@@ -246,7 +246,15 @@ def test_owner_can_change_a_conversations_model() -> None:
     assert clear_response.json()["data"]["llm_model"] is None
 
 
-def test_get_llm_models_returns_the_curated_list() -> None:
+async def test_get_llm_models_reflects_the_seeded_model_provider_registry() -> None:
+    """Regression test: /llm-models used to read from a hardcoded
+    AVAILABLE_LLM_MODELS list in core/config.py, completely disconnected
+    from the ModelProvider table admins actually manage - adding a provider
+    via /admin/model-providers would never make it selectable here. It now
+    reads the same registry (list_model_providers(kind="llm")), so this
+    checks against the real seeded rows, not a hardcoded literal."""
+    from app.services.rag_settings import list_model_providers
+
     client = TestClient(app)
     token = _register_and_login(client, "model-lister@example.com")
     headers = {"Authorization": f"Bearer {token}"}
@@ -254,7 +262,31 @@ def test_get_llm_models_returns_the_curated_list() -> None:
     response = client.get("/api/v1/llm-models", headers=headers)
     assert response.status_code == 200
     models = response.json()["data"]
-    assert {"provider": "ollama", "model": "llama3.2", "label": "Llama 3.2 (local, via Ollama)"} in models
+
+    seeded_llm_providers = await list_model_providers(kind="llm")
+    assert len(models) == len(seeded_llm_providers)
+    for provider in seeded_llm_providers:
+        expected_label = f"{provider.model_name} ({provider.provider})"
+        assert {"provider": provider.provider, "model": provider.model_name, "label": expected_label} in models
+
+
+async def test_get_llm_models_includes_a_newly_created_provider_and_excludes_a_deactivated_one() -> None:
+    from app.services.rag_settings import create_model_provider, update_model_provider
+
+    client = TestClient(app)
+    token = _register_and_login(client, "model-lister-2@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    await create_model_provider(
+        kind="llm", provider="ollama", model_name="qwen3-vl:8b", display_name="Qwen3-VL 8B"
+    )
+    inactive_provider = await create_model_provider(kind="llm", provider="ollama", model_name="mistral")
+    await update_model_provider(inactive_provider.id, is_active=False)
+
+    models = client.get("/api/v1/llm-models", headers=headers).json()["data"]
+
+    assert {"provider": "ollama", "model": "qwen3-vl:8b", "label": "Qwen3-VL 8B"} in models
+    assert all(m["model"] != "mistral" for m in models)
 
 
 def test_first_exchange_sets_title_but_second_exchange_does_not_overwrite_it() -> None:
