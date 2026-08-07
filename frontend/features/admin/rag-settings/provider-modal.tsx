@@ -139,6 +139,11 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="kind">Kind</Label>
             <Select
+              items={[
+                { label: "LLM", value: "llm" },
+                { label: "Embedding", value: "embedding" },
+                { label: "Reranker", value: "reranker" },
+              ]}
               value={form.kind}
               onValueChange={(v) => {
                 if (typeof v !== "string") return
@@ -159,7 +164,11 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
 
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="provider">Provider</Label>
-            <Select value={form.provider} onValueChange={(v) => typeof v === "string" && field("provider", v)}>
+            <Select
+              items={providerChoices.map((p) => ({ label: p, value: p }))}
+              value={form.provider}
+              onValueChange={(v) => typeof v === "string" && field("provider", v)}
+            >
               <SelectTrigger id="provider">
                 <SelectValue />
               </SelectTrigger>

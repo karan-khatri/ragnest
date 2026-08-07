@@ -4,7 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import type { ModelProvider, RagSettings } from "@/features/admin/api"
-import type { Draft, SetField } from "@/features/admin/rag-settings/draft"
+import { type Draft, providerLabel, type SetField } from "@/features/admin/rag-settings/draft"
 import { RebuildIndexBanner } from "@/features/admin/rag-settings/rebuild-index-banner"
 import { SettingField } from "@/features/admin/rag-settings/setting-field"
 
@@ -44,6 +44,10 @@ export function IndexingTab({ settings, draft, setField, embeddingProviders }: I
             dirty={draft.chunking_strategy !== undefined}
           >
             <Select
+              items={[
+                { label: "Character-based", value: "char" },
+                { label: "Semantic", value: "semantic" },
+              ]}
               value={chunkingStrategy}
               onValueChange={(v) => typeof v === "string" && setField("chunking_strategy", v)}
             >
@@ -117,6 +121,10 @@ export function IndexingTab({ settings, draft, setField, embeddingProviders }: I
             dirty={draft.embedding_provider_id !== undefined}
           >
             <Select
+              items={embeddingProviders.map((provider) => ({
+                label: providerLabel(provider),
+                value: provider.id,
+              }))}
               value={embeddingProviderId}
               onValueChange={(v) => typeof v === "string" && setField("embedding_provider_id", v)}
             >
@@ -126,7 +134,7 @@ export function IndexingTab({ settings, draft, setField, embeddingProviders }: I
               <SelectContent>
                 {embeddingProviders.map((provider) => (
                   <SelectItem key={provider.id} value={provider.id}>
-                    {provider.display_name ?? `${provider.provider} - ${provider.model_name}`}
+                    {providerLabel(provider)}
                   </SelectItem>
                 ))}
               </SelectContent>

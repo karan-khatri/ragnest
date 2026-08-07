@@ -19,9 +19,15 @@ import { useAuthStore } from "@/features/auth/store"
 export default function RagSettingsPage() {
   const currentUser = useAuthStore((state) => state.user)
   const { data: settings, isLoading, error } = useRagSettings()
-  const { data: llmProviders = [] } = useModelProviders("llm")
-  const { data: embeddingProviders = [] } = useModelProviders("embedding")
-  const { data: rerankerProviders = [] } = useModelProviders("reranker")
+  // activeOnly: false - a provider that's currently configured on the
+  // active pipeline but has since been deactivated must still appear here,
+  // or its Select's value wouldn't match any option and would render blank,
+  // making it look like nothing is configured when something actually is.
+  // Each tab labels inactive entries explicitly so admins don't pick a
+  // retired one by mistake going forward.
+  const { data: llmProviders = [] } = useModelProviders("llm", { activeOnly: false })
+  const { data: embeddingProviders = [] } = useModelProviders("embedding", { activeOnly: false })
+  const { data: rerankerProviders = [] } = useModelProviders("reranker", { activeOnly: false })
   const updateSettings = useUpdateRagSettings()
 
   const [draft, setDraft] = useState<Draft>({})

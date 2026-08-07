@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import type { ModelProvider, RagSettings } from "@/features/admin/api"
-import type { Draft, SetField } from "@/features/admin/rag-settings/draft"
+import { type Draft, providerLabel, type SetField } from "@/features/admin/rag-settings/draft"
 import { PromptEditor } from "@/features/admin/rag-settings/prompt-editor"
 import { SettingField } from "@/features/admin/rag-settings/setting-field"
 
@@ -48,7 +48,16 @@ export function RetrievalTab({ settings, draft, setField, rerankerProviders }: R
             description="'Auto' picks dense/BM25/hybrid per-query based on intent classification - the same behavior as before this setting existed. Manual overrides always use the chosen strategy."
             dirty={draft.search_type !== undefined}
           >
-            <Select value={searchType} onValueChange={(v) => typeof v === "string" && setField("search_type", v)}>
+            <Select
+              items={[
+                { label: "Auto", value: "auto" },
+                { label: "Dense (vector only)", value: "dense" },
+                { label: "BM25 (keyword only)", value: "bm25" },
+                { label: "Hybrid", value: "hybrid" },
+              ]}
+              value={searchType}
+              onValueChange={(v) => typeof v === "string" && setField("search_type", v)}
+            >
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
@@ -97,6 +106,10 @@ export function RetrievalTab({ settings, draft, setField, rerankerProviders }: R
             dirty={draft.reranker_provider_id !== undefined}
           >
             <Select
+              items={[
+                { label: "None (skip reranking)", value: NO_RERANKER },
+                ...rerankerProviders.map((provider) => ({ label: providerLabel(provider), value: provider.id })),
+              ]}
               value={rerankerProviderId ?? NO_RERANKER}
               onValueChange={(v) =>
                 typeof v === "string" && setField("reranker_provider_id", v === NO_RERANKER ? null : v)
@@ -109,7 +122,7 @@ export function RetrievalTab({ settings, draft, setField, rerankerProviders }: R
                 <SelectItem value={NO_RERANKER}>None (skip reranking)</SelectItem>
                 {rerankerProviders.map((provider) => (
                   <SelectItem key={provider.id} value={provider.id}>
-                    {provider.display_name ?? `${provider.provider} - ${provider.model_name}`}
+                    {providerLabel(provider)}
                   </SelectItem>
                 ))}
               </SelectContent>

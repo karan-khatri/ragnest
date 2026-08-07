@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import type { ModelProvider, RagSettings } from "@/features/admin/api"
-import type { Draft, SetField } from "@/features/admin/rag-settings/draft"
+import { type Draft, providerLabel, type SetField } from "@/features/admin/rag-settings/draft"
 import { PromptEditor } from "@/features/admin/rag-settings/prompt-editor"
 import { SettingField } from "@/features/admin/rag-settings/setting-field"
 
@@ -15,10 +15,6 @@ interface GeneralTabProps {
   draft: Draft
   setField: SetField
   llmProviders: ModelProvider[]
-}
-
-function providerLabel(provider: ModelProvider): string {
-  return provider.display_name ?? `${provider.provider} - ${provider.model_name}`
 }
 
 export function GeneralTab({ settings, draft, setField, llmProviders }: GeneralTabProps) {
@@ -41,10 +37,15 @@ export function GeneralTab({ settings, draft, setField, llmProviders }: GeneralT
           <SettingField
             label="Provider & model"
             description="Which LLM generates chat responses. Adding a new vendor is a platform-level ModelProvider row, not a code change."
+            htmlFor="llm_provider_id"
             dirty={draft.llm_provider_id !== undefined}
           >
-            <Select value={llmProviderId} onValueChange={(v) => typeof v === "string" && setField("llm_provider_id", v)}>
-              <SelectTrigger>
+            <Select
+              items={llmProviders.map((provider) => ({ label: providerLabel(provider), value: provider.id }))}
+              value={llmProviderId}
+              onValueChange={(v) => typeof v === "string" && setField("llm_provider_id", v)}
+            >
+              <SelectTrigger id="llm_provider_id">
                 <SelectValue placeholder="Select a provider" />
               </SelectTrigger>
               <SelectContent>
@@ -108,7 +109,14 @@ export function GeneralTab({ settings, draft, setField, llmProviders }: GeneralT
             description="Whether the assistant's replies are plain markdown or structured JSON."
             dirty={draft.response_format !== undefined}
           >
-            <Select value={responseFormat} onValueChange={(v) => typeof v === "string" && setField("response_format", v)}>
+            <Select
+              items={[
+                { label: "Markdown", value: "markdown" },
+                { label: "JSON", value: "json" },
+              ]}
+              value={responseFormat}
+              onValueChange={(v) => typeof v === "string" && setField("response_format", v)}
+            >
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>

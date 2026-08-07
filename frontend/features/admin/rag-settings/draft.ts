@@ -1,4 +1,4 @@
-import type { UpdateRagSettings } from "@/features/admin/api"
+import type { ModelProvider, UpdateRagSettings } from "@/features/admin/api"
 
 /** Only the fields the admin has actually touched this session - mirrors
  * the backend's own "present means changed, absent means leave alone"
@@ -17,3 +17,12 @@ export const INDEX_AFFECTING_FIELDS = new Set<keyof UpdateRagSettings>([
   "semantic_similarity_threshold",
   "embedding_provider_id",
 ])
+
+/** Shared across every provider Select in these tabs - the provider lists
+ * are fetched with activeOnly: false (see the page's fetch comment) so a
+ * deactivated-but-still-configured provider doesn't vanish from its own
+ * Select and render blank; this makes that state visible instead of silent. */
+export function providerLabel(provider: ModelProvider): string {
+  const base = provider.display_name ?? `${provider.provider} - ${provider.model_name}`
+  return provider.is_active ? base : `${base} (inactive)`
+}
