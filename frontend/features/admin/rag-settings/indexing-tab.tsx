@@ -41,6 +41,7 @@ export function IndexingTab({ settings, draft, setField, embeddingProviders }: I
           <SettingField
             label="Chunking strategy"
             description="'Char' splits by fixed character count. 'Semantic' splits at natural topic boundaries using embedding similarity - slower to index, often better retrieval quality."
+            htmlFor="chunking_strategy"
             dirty={draft.chunking_strategy !== undefined}
           >
             <Select
@@ -51,7 +52,7 @@ export function IndexingTab({ settings, draft, setField, embeddingProviders }: I
               value={chunkingStrategy}
               onValueChange={(v) => typeof v === "string" && setField("chunking_strategy", v)}
             >
-              <SelectTrigger>
+              <SelectTrigger id="chunking_strategy">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -118,6 +119,7 @@ export function IndexingTab({ settings, draft, setField, embeddingProviders }: I
           <SettingField
             label="Embedding provider"
             description="Which model converts chunks into vectors. Changing this makes existing vectors incomparable to new ones - requires a rebuild."
+            htmlFor="embedding_provider_id"
             dirty={draft.embedding_provider_id !== undefined}
           >
             <Select
@@ -128,7 +130,7 @@ export function IndexingTab({ settings, draft, setField, embeddingProviders }: I
               value={embeddingProviderId}
               onValueChange={(v) => typeof v === "string" && setField("embedding_provider_id", v)}
             >
-              <SelectTrigger>
+              <SelectTrigger id="embedding_provider_id">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

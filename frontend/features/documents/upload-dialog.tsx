@@ -14,7 +14,6 @@ import {
 } from "@/components/ui/dialog"
 import { Progress } from "@/components/ui/progress"
 import { useWorkspaceStore } from "@/features/workspaces/store"
-import { cn } from "@/lib/utils"
 
 import { useInvalidateDocuments, usePresignUploads } from "./api"
 import { MAX_UPLOAD_SIZE_MB, uploadFileToS3, validatePdfFile } from "./upload"

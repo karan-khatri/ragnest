@@ -46,6 +46,7 @@ export function RetrievalTab({ settings, draft, setField, rerankerProviders }: R
           <SettingField
             label="Search type"
             description="'Auto' picks dense/BM25/hybrid per-query based on intent classification - the same behavior as before this setting existed. Manual overrides always use the chosen strategy."
+            htmlFor="search_type"
             dirty={draft.search_type !== undefined}
           >
             <Select
@@ -58,7 +59,7 @@ export function RetrievalTab({ settings, draft, setField, rerankerProviders }: R
               value={searchType}
               onValueChange={(v) => typeof v === "string" && setField("search_type", v)}
             >
-              <SelectTrigger>
+              <SelectTrigger id="search_type">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -103,6 +104,7 @@ export function RetrievalTab({ settings, draft, setField, rerankerProviders }: R
           <SettingField
             label="Reranker"
             description="Re-scores the candidate pool with a cross-encoder before truncating to the final result count. Disabling it is faster but usually lower quality."
+            htmlFor="reranker_provider_id"
             dirty={draft.reranker_provider_id !== undefined}
           >
             <Select
@@ -115,7 +117,7 @@ export function RetrievalTab({ settings, draft, setField, rerankerProviders }: R
                 typeof v === "string" && setField("reranker_provider_id", v === NO_RERANKER ? null : v)
               }
             >
-              <SelectTrigger>
+              <SelectTrigger id="reranker_provider_id">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
