@@ -123,12 +123,14 @@ export function UploadDialog() {
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger asChild>
-        <Button className="gap-2">
-          <Upload className="size-4" aria-hidden="true" />
-          Upload
-        </Button>
-      </DialogTrigger>
+      <DialogTrigger
+        render={
+          <Button className="gap-2">
+            <Upload className="size-4" aria-hidden="true" />
+            Upload
+          </Button>
+        }
+      />
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Upload PDFs</DialogTitle>
