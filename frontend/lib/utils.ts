@@ -30,3 +30,20 @@ export function deriveConversationTitle(title: string | null, firstMessage?: str
   }
   return "New conversation"
 }
+
+/** The lowest (most senior) rank among a set of held role names, or
+ * undefined if none of them match a known role - used to highlight which of
+ * a user's/member's badges represents their most senior standing. */
+export function getMostSeniorRank(
+  roleNames: string[],
+  rankByName: Map<string, number>,
+): number | undefined {
+  let mostSenior: number | undefined
+  for (const name of roleNames) {
+    const rank = rankByName.get(name)
+    if (rank !== undefined && (mostSenior === undefined || rank < mostSenior)) {
+      mostSenior = rank
+    }
+  }
+  return mostSenior
+}

@@ -84,15 +84,14 @@ export function Sidebar() {
       <WorkspaceSwitcher />
 
       <div className="px-3 pt-2 pb-2">
-        <button
-          type="button"
+        <Button
           onClick={handleNewConversation}
           disabled={!activeWorkspaceId}
-          className="flex h-9 w-full items-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-60"
+          className="h-9 w-full justify-start gap-2 px-3"
         >
           <Plus className="size-4" aria-hidden="true" />
           New conversation
-        </button>
+        </Button>
       </div>
 
       <nav className="px-3 pt-2">
@@ -330,8 +329,13 @@ function RenameConversationDialog({
             value={title}
             onChange={(event) => setTitle(event.target.value)}
           />
-          <Button type="submit" disabled={!title.trim() || renameConversation.isPending}>
-            {renameConversation.isPending ? "Saving..." : "Save"}
+          <Button
+            type="submit"
+            loading={renameConversation.isPending}
+            loadingText="Saving..."
+            disabled={!title.trim()}
+          >
+            Save
           </Button>
         </form>
       </DialogContent>

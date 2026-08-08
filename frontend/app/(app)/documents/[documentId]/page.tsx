@@ -4,6 +4,8 @@ import { useParams } from "next/navigation"
 import Link from "next/link"
 import { ArrowLeft, FileText } from "lucide-react"
 
+import { Card, CardContent } from "@/components/ui/card"
+import { QueryError } from "@/components/ui/query-error"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useDocument } from "@/features/documents/api"
 import { DocumentStatusBadge } from "@/features/documents/status-badge"
@@ -28,45 +30,45 @@ export default function DocumentDetailPage() {
           <Skeleton className="h-24 w-full" />
         </div>
       ) : error || !document ? (
-        <p className="text-sm text-destructive">
-          {error instanceof Error ? error.message : "Document not found."}
-        </p>
+        <QueryError error={error} fallback="Document not found." />
       ) : (
-        <div className="rounded-xl border border-border bg-card p-6">
-          <div className="mb-4 flex items-start gap-3">
-            <FileText className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <div className="min-w-0 flex-1">
-              <h1 className="truncate text-lg font-semibold text-card-foreground">
-                {document.original_filename}
-              </h1>
-              <div className="mt-1.5">
-                <DocumentStatusBadge status={document.status} />
+        <Card>
+          <CardContent>
+            <div className="flex items-start gap-3">
+              <FileText className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <h1 className="truncate text-lg font-semibold text-card-foreground">
+                  {document.original_filename}
+                </h1>
+                <div className="mt-1.5">
+                  <DocumentStatusBadge status={document.status} />
+                </div>
               </div>
             </div>
-          </div>
 
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border pt-4 text-sm">
-            <dt className="text-muted-foreground">Uploaded</dt>
-            <dd className="text-foreground">{new Date(document.created_at).toLocaleString()}</dd>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border pt-4 text-sm">
+              <dt className="text-muted-foreground">Uploaded</dt>
+              <dd className="text-foreground">{new Date(document.created_at).toLocaleString()}</dd>
 
-            <dt className="text-muted-foreground">Last updated</dt>
-            <dd className="text-foreground">{new Date(document.updated_at).toLocaleString()}</dd>
+              <dt className="text-muted-foreground">Last updated</dt>
+              <dd className="text-foreground">{new Date(document.updated_at).toLocaleString()}</dd>
 
-            {document.chunk_count != null ? (
-              <>
-                <dt className="text-muted-foreground">Chunks indexed</dt>
-                <dd className="text-foreground">{document.chunk_count}</dd>
-              </>
-            ) : null}
+              {document.chunk_count != null ? (
+                <>
+                  <dt className="text-muted-foreground">Chunks indexed</dt>
+                  <dd className="text-foreground">{document.chunk_count}</dd>
+                </>
+              ) : null}
 
-            {document.error_message ? (
-              <>
-                <dt className="text-muted-foreground">Error</dt>
-                <dd className="text-destructive">{document.error_message}</dd>
-              </>
-            ) : null}
-          </dl>
-        </div>
+              {document.error_message ? (
+                <>
+                  <dt className="text-muted-foreground">Error</dt>
+                  <dd className="text-destructive">{document.error_message}</dd>
+                </>
+              ) : null}
+            </dl>
+          </CardContent>
+        </Card>
       )}
     </div>
   )

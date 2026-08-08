@@ -1,7 +1,7 @@
 "use client"
 
 import { useRef, useState } from "react"
-import { AlertCircle, CheckCircle2, Loader2, Upload, X } from "lucide-react"
+import { AlertCircle, CheckCircle2, Upload, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -12,6 +12,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
+import { Progress } from "@/components/ui/progress"
 import { useWorkspaceStore } from "@/features/workspaces/store"
 import { cn } from "@/lib/utils"
 
@@ -175,12 +176,7 @@ export function UploadDialog() {
                       {entry.error}
                     </p>
                   ) : entry.status === "uploading" ? (
-                    <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="h-full bg-primary transition-all"
-                        style={{ width: `${entry.progress}%` }}
-                      />
-                    </div>
+                    <Progress value={entry.progress} className="mt-1" />
                   ) : entry.status === "done" ? (
                     <p className="flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
                       <CheckCircle2 className="size-3" aria-hidden="true" />
@@ -189,14 +185,15 @@ export function UploadDialog() {
                   ) : null}
                 </div>
                 {entry.status === "queued" || entry.status === "invalid" ? (
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-xs"
                     onClick={() => removeEntry(index)}
-                    className="shrink-0 text-muted-foreground hover:text-foreground"
                     aria-label={`Remove ${entry.file.name}`}
                   >
-                    <X className="size-4" aria-hidden="true" />
-                  </button>
+                    <X aria-hidden="true" />
+                  </Button>
                 ) : null}
               </li>
             ))}
@@ -205,17 +202,12 @@ export function UploadDialog() {
 
         <Button
           className="mt-4 gap-2"
-          disabled={!hasQueuedFiles || isUploading}
+          disabled={!hasQueuedFiles}
+          loading={isUploading}
+          loadingText="Uploading…"
           onClick={() => void startUpload()}
         >
-          {isUploading ? (
-            <>
-              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-              Uploading…
-            </>
-          ) : (
-            "Upload"
-          )}
+          Upload
         </Button>
       </DialogContent>
     </Dialog>

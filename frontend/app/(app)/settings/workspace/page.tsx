@@ -2,22 +2,17 @@
 
 import { useState } from "react"
 import { useRouter } from "next/navigation"
-import { ChevronDown } from "lucide-react"
 import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
+import { QueryError } from "@/components/ui/query-error"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useRoles } from "@/features/admin/api"
+import { RoleAssignmentMenu } from "@/features/admin/role-assignment-menu"
 import { useAuthStore } from "@/features/auth/store"
 import {
   type WorkspaceMember,
@@ -30,6 +25,7 @@ import {
   useDeleteWorkspace,
 } from "@/features/workspaces/api"
 import { useWorkspaceStore } from "@/features/workspaces/store"
+import { getMostSeniorRank } from "@/lib/utils"
 
 export default function WorkspaceSettingsPage() {
   const router = useRouter()
@@ -130,82 +126,91 @@ export default function WorkspaceSettingsPage() {
       </p>
 
       {canManageWorkspace ? (
-        <section className="mb-8 rounded-xl border border-border bg-card p-6">
-          <h2 className="mb-4 text-sm font-semibold text-foreground">Rename</h2>
-          <form onSubmit={handleRename} className="flex gap-2">
-            <Input
-              placeholder={workspace?.name ?? "Workspace name"}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-            <Button type="submit" disabled={!name.trim() || renameWorkspace.isPending}>
-              {renameWorkspace.isPending ? "Saving..." : "Save"}
-            </Button>
-          </form>
-        </section>
+        <Card className="mb-8">
+          <CardHeader>
+            <CardTitle>Rename</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleRename} className="flex gap-2">
+              <Input
+                placeholder={workspace?.name ?? "Workspace name"}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+              />
+              <Button type="submit" loading={renameWorkspace.isPending} disabled={!name.trim()}>
+                Save
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
       ) : null}
 
-      <section className="mb-8 rounded-xl border border-border bg-card p-6">
-        <h2 className="mb-4 text-sm font-semibold text-foreground">Members</h2>
-
-        {canManageMembers ? (
-          <form onSubmit={handleInvite} className="mb-4 flex gap-2">
-            <Input
-              type="email"
-              placeholder="teammate@example.com"
-              value={inviteEmail}
-              onChange={(event) => setInviteEmail(event.target.value)}
-            />
-            <Button type="submit" disabled={!inviteEmail.trim() || addMember.isPending}>
-              {addMember.isPending ? "Adding..." : "Add"}
-            </Button>
-          </form>
-        ) : null}
-
-        {membersLoading ? (
-          <div className="flex flex-col gap-2">
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-10 w-full" />
-          </div>
-        ) : membersError ? (
-          <p className="text-sm text-destructive">
-            {membersError instanceof Error ? membersError.message : "Could not load members."}
-          </p>
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {members?.map((member) => (
-              <MemberRow
-                key={member.user_id}
-                member={member}
-                isSelf={member.user_id === currentUser?.id}
-                workspaceRoles={workspaceRoles}
-                myWorkspaceRank={myWorkspaceRank}
-                canManageMembers={canManageMembers}
-                rolesLoading={rolesLoading}
-                onToggleRole={toggleRole}
-                onRemove={handleRemoveMember}
-                roleMutationPending={updateMemberRole.isPending}
-                removeMutationPending={removeMember.isPending}
+      <Card className="mb-8">
+        <CardHeader>
+          <CardTitle>Members</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {canManageMembers ? (
+            <form onSubmit={handleInvite} className="flex gap-2">
+              <Input
+                type="email"
+                placeholder="teammate@example.com"
+                value={inviteEmail}
+                onChange={(event) => setInviteEmail(event.target.value)}
               />
-            ))}
-          </ul>
-        )}
-      </section>
+              <Button type="submit" loading={addMember.isPending} loadingText="Adding..." disabled={!inviteEmail.trim()}>
+                Add
+              </Button>
+            </form>
+          ) : null}
+
+          {membersLoading ? (
+            <div className="flex flex-col gap-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </div>
+          ) : membersError ? (
+            <QueryError error={membersError} fallback="Could not load members." />
+          ) : (
+            <ul className="flex flex-col gap-1">
+              {members?.map((member) => (
+                <MemberRow
+                  key={member.user_id}
+                  member={member}
+                  isSelf={member.user_id === currentUser?.id}
+                  workspaceRoles={workspaceRoles}
+                  myWorkspaceRank={myWorkspaceRank}
+                  canManageMembers={canManageMembers}
+                  rolesLoading={rolesLoading}
+                  onToggleRole={toggleRole}
+                  onRemove={handleRemoveMember}
+                  roleMutationPending={updateMemberRole.isPending}
+                  removeMutationPending={removeMember.isPending}
+                />
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
 
       {canManageWorkspace ? (
-        <section className="rounded-xl border border-destructive/30 bg-card p-6">
-          <h2 className="mb-1 text-sm font-semibold text-destructive">Danger zone</h2>
-          <p className="mb-4 text-sm text-muted-foreground">
-            Deleting a workspace permanently removes all of its conversations and documents. This
-            can&apos;t be undone.
-          </p>
-          <ConfirmDialog
-            trigger={<Button variant="destructive">Delete workspace</Button>}
-            title="Delete workspace?"
-            description={`"${workspace?.name ?? "This workspace"}" and everything in it — all conversations and documents — will be permanently deleted.`}
-            onConfirm={handleDeleteWorkspace}
-          />
-        </section>
+        <Card className="border-destructive/30">
+          <CardHeader>
+            <CardTitle className="text-destructive">Danger zone</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">
+              Deleting a workspace permanently removes all of its conversations and documents.
+              This can&apos;t be undone.
+            </p>
+            <ConfirmDialog
+              trigger={<Button variant="destructive" className="w-fit">Delete workspace</Button>}
+              title="Delete workspace?"
+              description={`"${workspace?.name ?? "This workspace"}" and everything in it — all conversations and documents — will be permanently deleted.`}
+              onConfirm={handleDeleteWorkspace}
+            />
+          </CardContent>
+        </Card>
       ) : null}
     </div>
   )
@@ -235,10 +240,7 @@ function MemberRow({
   readonly removeMutationPending: boolean
 }) {
   const rankByName = new Map(workspaceRoles.map((r) => [r.name, r.rank]))
-  const mostSeniorRank = Math.min(
-    ...member.roles.map((name) => rankByName.get(name) ?? Number.POSITIVE_INFINITY),
-    Number.POSITIVE_INFINITY,
-  )
+  const mostSeniorRank = getMostSeniorRank(member.roles, rankByName)
 
   return (
     <li className="flex items-center justify-between rounded-lg px-2 py-2 text-sm">
@@ -252,47 +254,25 @@ function MemberRow({
       </div>
       {canManageMembers ? (
         <div className="flex shrink-0 gap-2">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" disabled={isSelf || rolesLoading} className="gap-1">
-                Roles
-                <ChevronDown className="size-3.5" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-64">
-              <DropdownMenuLabel>
-                Workspace roles {myWorkspaceRank !== null ? <span className="text-muted-foreground/70">(your rank: {myWorkspaceRank})</span> : null}
-              </DropdownMenuLabel>
-              {workspaceRoles.length === 0 ? (
-                <p className="px-2 py-1.5 text-xs text-muted-foreground">No workspace roles defined.</p>
-              ) : (
-                workspaceRoles.map((role) => {
-                  const granted = member.roles.includes(role.name)
-                  const tooSenior = myWorkspaceRank === null || role.rank <= myWorkspaceRank
-                  return (
-                    <DropdownMenuCheckboxItem
-                      key={role.name}
-                      checked={granted}
-                      disabled={roleMutationPending || tooSenior}
-                      title={tooSenior ? "You can't manage a role at or above your own rank" : undefined}
-                      onSelect={(event) => event.preventDefault()}
-                      onCheckedChange={() => onToggleRole(member.user_id, role.name, granted)}
-                    >
-                      {role.name} <span className="text-muted-foreground/70">(rank {role.rank})</span>
-                    </DropdownMenuCheckboxItem>
-                  )
-                })
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <button
-            type="button"
+          <RoleAssignmentMenu
+            scopeLabel="Workspace roles"
+            roles={workspaceRoles}
+            grantedRoleNames={member.roles}
+            myRank={myWorkspaceRank}
+            disabled={isSelf || rolesLoading}
+            pending={roleMutationPending}
+            onToggle={(roleName, granted) => onToggleRole(member.user_id, roleName, granted)}
+            emptyMessage="No workspace roles defined."
+          />
+          <Button
+            variant="outline"
+            size="sm"
             disabled={removeMutationPending || isSelf}
             onClick={() => onRemove(member.user_id)}
-            className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
+            className="text-destructive hover:bg-destructive/10"
           >
             Remove
-          </button>
+          </Button>
         </div>
       ) : null}
     </li>

@@ -2,15 +2,11 @@
 
 import type React from "react"
 import { useRef, useState } from "react"
-import { ArrowUp, Check, ChevronDown, FileText, Loader2, Paperclip } from "lucide-react"
+import { ArrowUp, FileText, Loader2, Paperclip } from "lucide-react"
 import { toast } from "sonner"
 
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Button } from "@/components/ui/button"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useConversation, useLlmModels, useUpdateConversationModel } from "@/features/chat/api"
 import {
   useConversationDocuments,
@@ -84,18 +80,19 @@ export function Composer({ onSend, disabled, conversationId }: ComposerProps) {
           placeholder="Ask about your documents..."
           className="max-h-[200px] min-h-[24px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
         />
-        <button
+        <Button
           type="submit"
+          size="icon"
           disabled={isEmpty || disabled}
           aria-label="Send message"
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:bg-secondary disabled:text-muted-foreground"
+          className="disabled:bg-secondary disabled:text-muted-foreground"
         >
           {disabled ? (
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            <Loader2 className="animate-spin" aria-hidden="true" />
           ) : (
-            <ArrowUp className="size-4" aria-hidden="true" />
+            <ArrowUp aria-hidden="true" />
           )}
-        </button>
+        </Button>
       </form>
       <p className="mx-auto mt-2 max-w-3xl px-1 text-center text-xs text-muted-foreground/70">
         RagNest answers are grounded in your uploaded documents
@@ -147,20 +144,21 @@ function ConversationUploadButton({
 
   return (
     <>
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="icon"
         disabled={disabled || isUploading}
         onClick={() => inputRef.current?.click()}
         aria-label="Attach a PDF to this conversation"
         title="Attach a PDF to this conversation"
-        className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
       >
         {isUploading ? (
-          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          <Loader2 className="animate-spin" aria-hidden="true" />
         ) : (
-          <Paperclip className="size-4" aria-hidden="true" />
+          <Paperclip aria-hidden="true" />
         )}
-      </button>
+      </Button>
       <input
         ref={inputRef}
         type="file"
@@ -212,9 +210,12 @@ function ModelPicker({ conversationId, disabled }: { conversationId: string; dis
       (option) =>
         option.provider === conversation?.llm_provider && option.model === conversation?.llm_model,
     ) ?? models[0]
+  const optionKey = (option: { provider: string; model: string }) => `${option.provider}/${option.model}`
 
-  function handleSelect(option: { provider: string; model: string }) {
-    if (option.provider === current.provider && option.model === current.model) return
+  function handleValueChange(value: unknown) {
+    if (typeof value !== "string") return
+    const option = models!.find((o) => optionKey(o) === value)
+    if (!option || optionKey(option) === optionKey(current)) return
     updateModel.mutate(
       { conversationId, llmProvider: option.provider, llmModel: option.model },
       {
@@ -226,32 +227,24 @@ function ModelPicker({ conversationId, disabled }: { conversationId: string; dis
   }
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          disabled={disabled || updateModel.isPending}
-          className="flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {current.label}
-          <ChevronDown className="size-3" aria-hidden="true" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+    <Select
+      items={models.map((option) => ({ label: option.label, value: optionKey(option) }))}
+      value={optionKey(current)}
+      onValueChange={handleValueChange}
+    >
+      <SelectTrigger
+        disabled={disabled || updateModel.isPending}
+        className="h-auto w-auto gap-1 rounded-full border-border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-secondary hover:text-foreground [&_svg]:size-3"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent align="end">
         {models.map((option) => (
-          <DropdownMenuItem
-            key={`${option.provider}/${option.model}`}
-            onClick={() => handleSelect(option)}
-          >
-            {option.provider === current.provider && option.model === current.model ? (
-              <Check className="size-4" />
-            ) : (
-              <span className="size-4" />
-            )}
-            <span className="min-w-0 flex-1 truncate">{option.label}</span>
-          </DropdownMenuItem>
+          <SelectItem key={optionKey(option)} value={optionKey(option)}>
+            {option.label}
+          </SelectItem>
         ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </SelectContent>
+    </Select>
   )
 }

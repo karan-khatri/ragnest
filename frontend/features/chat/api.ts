@@ -70,7 +70,11 @@ export function useLlmModels() {
       const response = await api.GET("/api/v1/llm-models")
       return unwrap(response, "Could not load models")
     },
-    staleTime: Infinity,
+    // No staleTime override - this list is admin-editable (see the
+    // /admin/model-providers CRUD in features/admin/api.ts), unlike
+    // permissions/roles, which really are effectively static. A stale
+    // Infinity cache here would mean a newly-added or deactivated model
+    // never appears/disappears from the chat picker without a full reload.
   })
 }
 

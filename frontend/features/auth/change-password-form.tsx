@@ -3,12 +3,12 @@
 import type React from "react"
 import { useState } from "react"
 import { useRouter } from "next/navigation"
-import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
+import { Alert } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { PasswordInput } from "@/components/ui/password-input"
 
 import { changePassword } from "./api"
 
@@ -39,21 +39,13 @@ export function ChangePasswordForm() {
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-      {error ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-        >
-          {error}
-        </div>
-      ) : null}
+      {error ? <Alert>{error}</Alert> : null}
 
       <div className="flex flex-col gap-2">
         <Label htmlFor="current-password">Current password</Label>
-        <Input
+        <PasswordInput
           id="current-password"
           name="current-password"
-          type="password"
           autoComplete="current-password"
           required
           value={currentPassword}
@@ -64,10 +56,9 @@ export function ChangePasswordForm() {
 
       <div className="flex flex-col gap-2">
         <Label htmlFor="new-password">New password</Label>
-        <Input
+        <PasswordInput
           id="new-password"
           name="new-password"
-          type="password"
           autoComplete="new-password"
           required
           minLength={8}
@@ -78,15 +69,14 @@ export function ChangePasswordForm() {
         />
       </div>
 
-      <Button type="submit" className="mt-1 h-10 w-fit gap-2 text-sm" disabled={submitting}>
-        {submitting ? (
-          <>
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-            Changing password
-          </>
-        ) : (
-          "Change password"
-        )}
+      <Button
+        type="submit"
+        className="mt-1 h-10 w-fit gap-2 text-sm"
+        loading={submitting}
+        loadingText="Changing password"
+        disabled={submitting}
+      >
+        Change password
       </Button>
     </form>
   )

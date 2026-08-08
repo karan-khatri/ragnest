@@ -3,11 +3,15 @@
 import { useState } from "react"
 import { toast } from "sonner"
 
+import { AccessDenied } from "@/components/ui/access-denied"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { Input } from "@/components/ui/input"
+import { QueryError } from "@/components/ui/query-error"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { TogglePill } from "@/components/ui/toggle-pill"
 import {
   type Role,
   useCreateRole,
@@ -31,13 +35,7 @@ export default function RolesPage() {
   const myRank = currentUser?.platform_rank ?? null
 
   if (currentUser && !currentUser.permissions.includes("platform.roles.manage")) {
-    return (
-      <div className="mx-auto w-full max-w-3xl px-6 py-8">
-        <p className="text-sm text-muted-foreground">
-          You don&apos;t have access to this page.
-        </p>
-      </div>
-    )
+    return <AccessDenied />
   }
 
   function togglePermission(roleId: string, permissionKey: string, currentlyGranted: boolean) {
@@ -86,9 +84,7 @@ export default function RolesPage() {
           <Skeleton className="h-32 w-full" />
         </div>
       ) : error ? (
-        <p className="mt-6 text-sm text-destructive">
-          {error instanceof Error ? error.message : "Could not load roles."}
-        </p>
+        <QueryError error={error} fallback="Could not load roles." className="mt-6" />
       ) : (
         <div className="mt-6 flex flex-col gap-4">
           {roles
@@ -190,20 +186,15 @@ function RoleCard({
         {relevantPermissions.map((permission) => {
           const granted = role.permissions.includes(permission.key)
           return (
-            <button
+            <TogglePill
               key={permission.key}
-              type="button"
+              active={granted}
               title={permission.description}
               disabled={permissionMutationPending || tooSenior}
               onClick={() => onTogglePermission(role.id, permission.key, granted)}
-              className={
-                granted
-                  ? "rounded-full border border-primary/40 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary transition-colors disabled:cursor-not-allowed disabled:opacity-60"
-                  : "rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-60"
-              }
             >
               {permission.key}
-            </button>
+            </TogglePill>
           )
         })}
       </div>
@@ -265,20 +256,26 @@ function CreateRoleForm({
           value={name}
           onChange={(event) => setName(event.target.value)}
         />
-        <select
+        <Select
+          items={SCOPES.map((s) => ({ label: s, value: s }))}
           value={scope}
-          onChange={(event) => {
-            setScope(event.target.value as (typeof SCOPES)[number])
+          onValueChange={(v) => {
+            if (typeof v !== "string") return
+            setScope(v as (typeof SCOPES)[number])
             setSelectedPermissions(new Set())
           }}
-          className="h-8 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
         >
-          {SCOPES.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger className="w-32">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {SCOPES.map((s) => (
+              <SelectItem key={s} value={s}>
+                {s}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Input
           type="number"
           title="Rank - lower is more senior, must be greater than your own rank"
@@ -296,24 +293,19 @@ function CreateRoleForm({
         {relevantPermissions.map((permission) => {
           const checked = selectedPermissions.has(permission.key)
           return (
-            <button
+            <TogglePill
               key={permission.key}
-              type="button"
+              active={checked}
               title={permission.description}
               onClick={() => togglePermission(permission.key)}
-              className={
-                checked
-                  ? "rounded-full border border-primary/40 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary transition-colors"
-                  : "rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary"
-              }
             >
               {permission.key}
-            </button>
+            </TogglePill>
           )
         })}
       </div>
-      <Button type="submit" disabled={!name.trim() || !rankIsValid || createRole.isPending}>
-        {createRole.isPending ? "Creating..." : "Create role"}
+      <Button type="submit" loading={createRole.isPending} loadingText="Creating..." disabled={!name.trim() || !rankIsValid}>
+        Create role
       </Button>
     </form>
   )

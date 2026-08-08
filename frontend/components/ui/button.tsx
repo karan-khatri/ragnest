@@ -1,5 +1,6 @@
 import { Button as ButtonPrimitive } from '@base-ui/react/button'
 import { cva, type VariantProps } from 'class-variance-authority'
+import { Loader2 } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
@@ -40,18 +41,35 @@ const buttonVariants = cva(
   },
 )
 
+interface ButtonProps extends ButtonPrimitive.Props, VariantProps<typeof buttonVariants> {
+  /** Disables the button and swaps in a spinner - collapses the
+   * `disabled={pending}` + manual `{pending ? <spinner/>text : text}`
+   * pattern that was repeated at every submit button in the app. */
+  loading?: boolean
+  /** Text shown next to the spinner while loading; defaults to `children`. */
+  loadingText?: React.ReactNode
+}
+
 function Button({
   className,
   variant = 'default',
   size = 'default',
+  loading = false,
+  loadingText,
+  disabled,
+  children,
   ...props
-}: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
+}: ButtonProps) {
   return (
     <ButtonPrimitive
       data-slot="button"
       className={cn(buttonVariants({ variant, size, className }))}
+      disabled={disabled || loading}
       {...props}
-    />
+    >
+      {loading ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
+      {loading ? (loadingText ?? children) : children}
+    </ButtonPrimitive>
   )
 }
 

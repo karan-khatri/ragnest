@@ -1,20 +1,17 @@
 "use client"
 
-import { ChevronDown } from "lucide-react"
 import { toast } from "sonner"
 
+import { AccessDenied } from "@/components/ui/access-denied"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { QueryError } from "@/components/ui/query-error"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { type AdminUser, useAdminUsers, useRoles, useUpdateUser, useUpdateUserRole } from "@/features/admin/api"
+import { RoleAssignmentMenu } from "@/features/admin/role-assignment-menu"
 import { useAuthStore } from "@/features/auth/store"
+import { getMostSeniorRank } from "@/lib/utils"
 
 export default function AdminUsersPage() {
   const currentUser = useAuthStore((state) => state.user)
@@ -24,13 +21,7 @@ export default function AdminUsersPage() {
   const updateUserRole = useUpdateUserRole()
 
   if (currentUser && !currentUser.permissions.includes("platform.users.manage")) {
-    return (
-      <div className="mx-auto w-full max-w-2xl px-6 py-8">
-        <p className="text-sm text-muted-foreground">
-          You don&apos;t have access to this page.
-        </p>
-      </div>
-    )
+    return <AccessDenied />
   }
 
   const platformRoles = allRoles?.filter((role) => role.scope === "platform") ?? []
@@ -65,39 +56,35 @@ export default function AdminUsersPage() {
           <Skeleton className="h-12 w-full" />
         </div>
       ) : error ? (
-        <p className="text-sm text-destructive">
-          {error instanceof Error ? error.message : "Could not load users."}
-        </p>
+        <QueryError error={error} fallback="Could not load users." />
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-border">
-          <table className="w-full border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-border bg-card text-left text-xs text-muted-foreground uppercase">
-                <th className="px-4 py-2 font-medium">Email</th>
-                <th className="px-4 py-2 font-medium">Roles</th>
-                <th className="px-4 py-2 font-medium">Status</th>
-                <th className="px-4 py-2 font-medium">Joined</th>
-                <th className="px-4 py-2 font-medium" />
-              </tr>
-            </thead>
-            <tbody>
-              {users?.map((user) => (
-                <UserRow
-                  key={user.id}
-                  user={user}
-                  isSelf={user.id === currentUser?.id}
-                  platformRoles={platformRoles}
-                  myRank={myRank}
-                  rolesLoading={rolesLoading}
-                  onToggleRole={toggleRole}
-                  onToggleActive={toggleActive}
-                  roleMutationPending={updateUserRole.isPending}
-                  activeMutationPending={updateUser.isPending}
-                />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Email</TableHead>
+              <TableHead>Roles</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead>Joined</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {users?.map((user) => (
+              <UserRow
+                key={user.id}
+                user={user}
+                isSelf={user.id === currentUser?.id}
+                platformRoles={platformRoles}
+                myRank={myRank}
+                rolesLoading={rolesLoading}
+                onToggleRole={toggleRole}
+                onToggleActive={toggleActive}
+                roleMutationPending={updateUserRole.isPending}
+                activeMutationPending={updateUser.isPending}
+              />
+            ))}
+          </TableBody>
+        </Table>
       )}
     </div>
   )
@@ -125,17 +112,12 @@ function UserRow({
   readonly activeMutationPending: boolean
 }) {
   const rankByName = new Map(platformRoles.map((r) => [r.name, r.rank]))
-  // The most senior (lowest-rank) of this user's roles - highlighted, since
-  // rank (not a hardcoded role name) is what determines standing now.
-  const mostSeniorRank = Math.min(
-    ...user.roles.map((name) => rankByName.get(name) ?? Number.POSITIVE_INFINITY),
-    Number.POSITIVE_INFINITY,
-  )
+  const mostSeniorRank = getMostSeniorRank(user.roles, rankByName)
 
   return (
-    <tr className="border-b border-border/60 last:border-0">
-      <td className="px-4 py-3 text-foreground">{user.email}</td>
-      <td className="px-4 py-3">
+    <TableRow>
+      <TableCell className="text-foreground">{user.email}</TableCell>
+      <TableCell>
         {user.roles.length > 0 ? (
           <div className="flex flex-wrap gap-1">
             {user.roles.map((role) => (
@@ -150,60 +132,37 @@ function UserRow({
         ) : (
           <Badge variant="secondary">user</Badge>
         )}
-      </td>
-      <td className="px-4 py-3">
+      </TableCell>
+      <TableCell>
         <Badge variant={user.is_active ? "success" : "destructive"}>
           {user.is_active ? "Active" : "Deactivated"}
         </Badge>
-      </td>
-      <td className="px-4 py-3 text-muted-foreground">
+      </TableCell>
+      <TableCell className="text-muted-foreground">
         {new Date(user.created_at).toLocaleDateString()}
-      </td>
-      <td className="px-4 py-3">
+      </TableCell>
+      <TableCell>
         <div className="flex justify-end gap-2">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" disabled={isSelf || rolesLoading} className="gap-1">
-                Roles
-                <ChevronDown className="size-3.5" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-64">
-              <DropdownMenuLabel>
-                Platform roles {myRank !== null ? <span className="text-muted-foreground/70">(your rank: {myRank})</span> : null}
-              </DropdownMenuLabel>
-              {platformRoles.length === 0 ? (
-                <p className="px-2 py-1.5 text-xs text-muted-foreground">No platform roles defined.</p>
-              ) : (
-                platformRoles.map((role) => {
-                  const granted = user.roles.includes(role.name)
-                  const tooSenior = myRank === null || role.rank <= myRank
-                  return (
-                    <DropdownMenuCheckboxItem
-                      key={role.name}
-                      checked={granted}
-                      disabled={roleMutationPending || tooSenior}
-                      title={tooSenior ? "You can't manage a role at or above your own rank" : undefined}
-                      onSelect={(event) => event.preventDefault()}
-                      onCheckedChange={() => onToggleRole(user.id, role.name, granted)}
-                    >
-                      {role.name} <span className="text-muted-foreground/70">(rank {role.rank})</span>
-                    </DropdownMenuCheckboxItem>
-                  )
-                })
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <button
-            type="button"
+          <RoleAssignmentMenu
+            scopeLabel="Platform roles"
+            roles={platformRoles}
+            grantedRoleNames={user.roles}
+            myRank={myRank}
+            disabled={isSelf || rolesLoading}
+            pending={roleMutationPending}
+            onToggle={(roleName, granted) => onToggleRole(user.id, roleName, granted)}
+            emptyMessage="No platform roles defined."
+          />
+          <Button
+            variant="outline"
+            size="sm"
             disabled={activeMutationPending || isSelf}
             onClick={() => onToggleActive(user.id, user.is_active)}
-            className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
           >
             {user.is_active ? "Deactivate" : "Activate"}
-          </button>
+          </Button>
         </div>
-      </td>
-    </tr>
+      </TableCell>
+    </TableRow>
   )
 }

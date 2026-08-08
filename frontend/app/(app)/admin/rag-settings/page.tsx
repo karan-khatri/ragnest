@@ -3,8 +3,10 @@
 import { useState } from "react"
 import { toast } from "sonner"
 
+import { AccessDenied } from "@/components/ui/access-denied"
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { QueryError } from "@/components/ui/query-error"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -33,11 +35,7 @@ export default function RagSettingsPage() {
   const [draft, setDraft] = useState<Draft>({})
 
   if (currentUser && !currentUser.permissions.includes("platform.rag_settings.manage")) {
-    return (
-      <div className="mx-auto w-full max-w-5xl px-6 py-8">
-        <p className="text-sm text-muted-foreground">You don&apos;t have access to this page.</p>
-      </div>
-    )
+    return <AccessDenied />
   }
 
   function setField<K extends keyof Draft>(key: K, value: Draft[K]) {
@@ -79,9 +77,7 @@ export default function RagSettingsPage() {
             <Skeleton className="h-10 w-full" />
           </div>
         ) : error ? (
-          <p className="text-sm text-destructive">
-            {error instanceof Error ? error.message : "Could not load AI Pipeline settings."}
-          </p>
+          <QueryError error={error} fallback="Could not load AI Pipeline settings." />
         ) : (
           <>
             <p className="text-xs text-muted-foreground">
@@ -165,8 +161,8 @@ export default function RagSettingsPage() {
                   onConfirm={save}
                 />
               ) : (
-                <Button onClick={() => void save()} disabled={updateSettings.isPending}>
-                  {updateSettings.isPending ? "Saving..." : "Save changes"}
+                <Button onClick={() => void save()} loading={updateSettings.isPending} loadingText="Saving...">
+                  Save changes
                 </Button>
               )}
             </div>

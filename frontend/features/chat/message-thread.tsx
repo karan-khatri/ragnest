@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 
+import { Alert } from "@/components/ui/alert"
 import { Skeleton } from "@/components/ui/skeleton"
 
 import type { Citation, Message } from "./api"
@@ -85,14 +86,7 @@ export function MessageThread({
           </div>
         ) : null}
 
-        {error ? (
-          <div
-            role="alert"
-            className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-          >
-            Something went wrong generating this response: {error}
-          </div>
-        ) : null}
+        {error ? <Alert>Something went wrong generating this response: {error}</Alert> : null}
       </div>
     </div>
   )

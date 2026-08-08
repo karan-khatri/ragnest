@@ -5,6 +5,7 @@ import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Textarea } from "@/components/ui/textarea"
 import { useCreatePromptTemplate, usePromptTemplates } from "@/features/admin/api"
 
 interface PromptEditorProps {
@@ -57,24 +58,31 @@ export function PromptEditor({ role, label, activeTemplateId, activeContent, onA
   if (isEditing) {
     return (
       <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
-        <textarea
+        <Textarea
           value={draftContent}
           onChange={(e) => setDraftContent(e.target.value)}
           rows={6}
           placeholder={`Write the ${label.toLowerCase()}...`}
-          className="w-full resize-y rounded-md border border-input bg-transparent p-2 font-mono text-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="font-mono text-xs"
         />
         <div className="flex items-center justify-end gap-2">
           <Button variant="outline" size="sm" onClick={() => setIsEditing(false)} disabled={createTemplate.isPending}>
             Cancel
           </Button>
-          <Button size="sm" onClick={() => void handleSaveNewVersion()} disabled={createTemplate.isPending}>
-            {createTemplate.isPending ? "Saving..." : "Save as new version"}
+          <Button
+            size="sm"
+            onClick={() => void handleSaveNewVersion()}
+            loading={createTemplate.isPending}
+            loadingText="Saving..."
+          >
+            Save as new version
           </Button>
         </div>
       </div>
     )
   }
+
+  const activeTemplate = templates?.find((t) => t.id === activeTemplateId)
 
   return (
     <div className="flex items-center gap-2">
@@ -86,9 +94,7 @@ export function PromptEditor({ role, label, activeTemplateId, activeContent, onA
       >
         <SelectTrigger className="flex-1">
           <SelectValue placeholder="No prompt set">
-            {templates?.find((t) => t.id === activeTemplateId)
-              ? `${templates.find((t) => t.id === activeTemplateId)!.name} (v${templates.find((t) => t.id === activeTemplateId)!.version})`
-              : undefined}
+            {activeTemplate ? `${activeTemplate.name} (v${activeTemplate.version})` : undefined}
           </SelectValue>
         </SelectTrigger>
         <SelectContent>

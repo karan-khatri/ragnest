@@ -1,7 +1,6 @@
 "use client"
 
 import { useState } from "react"
-import { Loader2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -55,8 +54,7 @@ export function ConfirmDialog({
           <Button variant="outline" onClick={() => setOpen(false)} disabled={isConfirming}>
             Cancel
           </Button>
-          <Button variant={confirmVariant} onClick={() => void handleConfirm()} disabled={isConfirming}>
-            {isConfirming ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
+          <Button variant={confirmVariant} onClick={() => void handleConfirm()} loading={isConfirming}>
             {confirmLabel}
           </Button>
         </div>

@@ -6,13 +6,13 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
   type ModelProvider,
   useCreateModelProvider,
   useUpdateModelProvider,
 } from "@/features/admin/api"
+import { SettingField } from "@/features/admin/rag-settings/setting-field"
 
 // Kept in sync with the backend's _PROVIDERS_BY_KIND (services/rag_settings.py) -
 // the server re-validates this regardless, this is just so the picker only
@@ -136,8 +136,7 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
         </DialogHeader>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="kind">Kind</Label>
+          <SettingField label="Kind" htmlFor="kind">
             <Select
               items={[
                 { label: "LLM", value: "llm" },
@@ -160,10 +159,9 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
                 <SelectItem value="reranker">Reranker</SelectItem>
               </SelectContent>
             </Select>
-          </div>
+          </SettingField>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="provider">Provider</Label>
+          <SettingField label="Provider" htmlFor="provider">
             <Select
               items={providerChoices.map((p) => ({ label: p, value: p }))}
               value={form.provider}
@@ -180,10 +178,9 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
                 ))}
               </SelectContent>
             </Select>
-          </div>
+          </SettingField>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="model_name">Model name</Label>
+          <SettingField label="Model name" htmlFor="model_name">
             <Input
               id="model_name"
               value={form.model_name}
@@ -191,46 +188,43 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
               placeholder="e.g. qwen3-vl:8b"
               required
             />
-          </div>
+          </SettingField>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="display_name">Display name</Label>
+          <SettingField label="Display name" htmlFor="display_name">
             <Input
               id="display_name"
               value={form.display_name}
               onChange={(e) => field("display_name", e.target.value)}
               placeholder="Optional - shown instead of provider/model"
             />
-          </div>
+          </SettingField>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="base_url">Host URL</Label>
+          <SettingField label="Host URL" htmlFor="base_url">
             <Input
               id="base_url"
               value={form.base_url}
               onChange={(e) => field("base_url", e.target.value)}
               placeholder="Optional - defaults to this deployment's configured host"
             />
-          </div>
+          </SettingField>
 
           {form.kind === "llm" && form.provider !== "ollama" ? (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="secret_env_var">API key env var</Label>
+            <SettingField label="API key env var" htmlFor="secret_env_var">
               <Input
                 id="secret_env_var"
                 value={form.secret_env_var}
                 onChange={(e) => field("secret_env_var", e.target.value)}
                 placeholder="e.g. GROK_API_KEY - names an env var, never the key itself"
               />
-            </div>
+            </SettingField>
           ) : null}
 
           <div className="mt-2 flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isPending}>
-              {isPending ? "Saving..." : isEditing ? "Save changes" : "Add provider"}
+            <Button type="submit" loading={isPending} loadingText="Saving...">
+              {isEditing ? "Save changes" : "Add provider"}
             </Button>
           </div>
         </form>

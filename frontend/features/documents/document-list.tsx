@@ -6,7 +6,9 @@ import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { QueryError } from "@/components/ui/query-error"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useAuthStore } from "@/features/auth/store"
 import { useWorkspaceMembers } from "@/features/workspaces/api"
 import { useWorkspaceStore } from "@/features/workspaces/store"
@@ -40,9 +42,7 @@ export function DocumentList() {
   if (error) {
     return (
       <div className="p-6">
-        <p className="text-sm text-destructive">
-          {error instanceof Error ? error.message : "Could not load documents."}
-        </p>
+        <QueryError error={error} fallback="Could not load documents." />
       </div>
     )
   }
@@ -60,17 +60,17 @@ export function DocumentList() {
   }
 
   return (
-    <div className="overflow-x-auto p-6">
-      <table className="w-full border-collapse text-sm">
-        <thead>
-          <tr className="border-b border-border text-left text-xs text-muted-foreground uppercase">
-            <th className="pb-2 font-medium">Name</th>
-            <th className="pb-2 font-medium">Status</th>
-            <th className="pb-2 font-medium">Uploaded</th>
-            <th className="pb-2 font-medium" />
-          </tr>
-        </thead>
-        <tbody>
+    <div className="p-6">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Name</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Uploaded</TableHead>
+            <TableHead />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {documents.map((document) => (
             <DocumentRow
               key={document.id}
@@ -78,8 +78,8 @@ export function DocumentList() {
               canDelete={document.user_id === currentUser?.id || canDeleteAnyDocument}
             />
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
     </div>
   )
 }
@@ -94,8 +94,8 @@ function DocumentRow({
   const deleteDocument = useDeleteDocument()
 
   return (
-    <tr className="border-b border-border/60 last:border-0">
-      <td className="py-3 pr-4">
+    <TableRow>
+      <TableCell>
         <Link
           href={`/documents/${document.id}`}
           className="flex items-center gap-2 font-medium text-foreground hover:underline"
@@ -103,12 +103,12 @@ function DocumentRow({
           <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="truncate">{document.original_filename}</span>
         </Link>
-      </td>
-      <td className="py-3 pr-4">
+      </TableCell>
+      <TableCell>
         <DocumentStatusBadge status={document.status} />
-      </td>
-      <td className="py-3 text-muted-foreground">{formatRelativeTime(document.created_at)}</td>
-      <td className="py-3 text-right">
+      </TableCell>
+      <TableCell className="text-muted-foreground">{formatRelativeTime(document.created_at)}</TableCell>
+      <TableCell className="text-right">
         {canDelete ? (
           <ConfirmDialog
             trigger={
@@ -133,7 +133,7 @@ function DocumentRow({
             }}
           />
         ) : null}
-      </td>
-    </tr>
+      </TableCell>
+    </TableRow>
   )
 }

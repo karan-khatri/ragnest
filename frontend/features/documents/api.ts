@@ -12,6 +12,18 @@ export type PresignedUpload = components["schemas"]["PresignedUpload"]
 const ACTIVE_STATUSES = new Set(["pending", "processing"])
 const POLL_INTERVAL_MS = 3000
 
+/** Polls every 3s as long as at least one document in the query's data is
+ * still pending/processing - shared by every document-list-shaped query
+ * below (useDocuments, useDocument, useConversationDocuments), which all
+ * need the exact same "stop once nothing's left in flight" behavior. */
+function pollWhileActive<T extends DocumentStatus | DocumentStatus[]>(query: Query<T>): number | false {
+  const data = query.state.data
+  const hasActive = Array.isArray(data)
+    ? data.some((doc) => ACTIVE_STATUSES.has(doc.status))
+    : data !== undefined && ACTIVE_STATUSES.has(data.status)
+  return hasActive ? POLL_INTERVAL_MS : false
+}
+
 export function useDocuments(workspaceId: string | null) {
   return useQuery({
     queryKey: ["documents", workspaceId],
@@ -22,10 +34,7 @@ export function useDocuments(workspaceId: string | null) {
       return unwrap(response, "Could not load documents")
     },
     enabled: workspaceId !== null,
-    refetchInterval: (query: Query<DocumentStatus[]>) => {
-      const hasActive = query.state.data?.some((doc) => ACTIVE_STATUSES.has(doc.status))
-      return hasActive ? POLL_INTERVAL_MS : false
-    },
+    refetchInterval: pollWhileActive,
   })
 }
 
@@ -39,10 +48,7 @@ export function useDocument(documentId: string | null) {
       return unwrap(response, "Could not load document")
     },
     enabled: documentId !== null,
-    refetchInterval: (query: Query<DocumentStatus>) => {
-      const doc = query.state.data
-      return doc && ACTIVE_STATUSES.has(doc.status) ? POLL_INTERVAL_MS : false
-    },
+    refetchInterval: pollWhileActive,
   })
 }
 
@@ -85,10 +91,7 @@ export function useConversationDocuments(conversationId: string | null) {
       return unwrap(response, "Could not load documents")
     },
     enabled: conversationId !== null,
-    refetchInterval: (query: Query<DocumentStatus[]>) => {
-      const hasActive = query.state.data?.some((doc) => ACTIVE_STATUSES.has(doc.status))
-      return hasActive ? POLL_INTERVAL_MS : false
-    },
+    refetchInterval: pollWhileActive,
   })
 }
 

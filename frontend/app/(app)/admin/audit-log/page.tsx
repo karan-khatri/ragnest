@@ -1,7 +1,10 @@
 "use client"
 
+import { AccessDenied } from "@/components/ui/access-denied"
 import { Badge } from "@/components/ui/badge"
+import { QueryError } from "@/components/ui/query-error"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useAuditLog } from "@/features/admin/api"
 import { useAuthStore } from "@/features/auth/store"
 
@@ -10,13 +13,7 @@ export default function AuditLogPage() {
   const { data: entries, isLoading, error } = useAuditLog()
 
   if (currentUser && !currentUser.permissions.includes("platform.users.manage")) {
-    return (
-      <div className="mx-auto w-full max-w-2xl px-6 py-8">
-        <p className="text-sm text-muted-foreground">
-          You don&apos;t have access to this page.
-        </p>
-      </div>
-    )
+    return <AccessDenied />
   }
 
   return (
@@ -33,44 +30,40 @@ export default function AuditLogPage() {
           <Skeleton className="h-10 w-full" />
         </div>
       ) : error ? (
-        <p className="text-sm text-destructive">
-          {error instanceof Error ? error.message : "Could not load the audit log."}
-        </p>
+        <QueryError error={error} fallback="Could not load the audit log." />
       ) : entries?.length === 0 ? (
         <p className="text-sm text-muted-foreground">No role changes recorded yet.</p>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-border">
-          <table className="w-full border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-border bg-card text-left text-xs text-muted-foreground uppercase">
-                <th className="px-4 py-2 font-medium">When</th>
-                <th className="px-4 py-2 font-medium">Action</th>
-                <th className="px-4 py-2 font-medium">Role</th>
-                <th className="px-4 py-2 font-medium">Target user</th>
-                <th className="px-4 py-2 font-medium">Actor</th>
-                <th className="px-4 py-2 font-medium">Workspace</th>
-              </tr>
-            </thead>
-            <tbody>
-              {entries?.map((entry) => (
-                <tr key={entry.id} className="border-b border-border/60 last:border-0">
-                  <td className="px-4 py-3 text-muted-foreground">
-                    {new Date(entry.created_at).toLocaleString()}
-                  </td>
-                  <td className="px-4 py-3">
-                    <Badge variant={entry.action === "granted" ? "success" : "destructive"}>
-                      {entry.action}
-                    </Badge>
-                  </td>
-                  <td className="px-4 py-3 text-foreground">{entry.role_name}</td>
-                  <td className="px-4 py-3 text-muted-foreground">{entry.target_user_id}</td>
-                  <td className="px-4 py-3 text-muted-foreground">{entry.actor_id ?? "—"}</td>
-                  <td className="px-4 py-3 text-muted-foreground">{entry.workspace_id ?? "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>When</TableHead>
+              <TableHead>Action</TableHead>
+              <TableHead>Role</TableHead>
+              <TableHead>Target user</TableHead>
+              <TableHead>Actor</TableHead>
+              <TableHead>Workspace</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {entries?.map((entry) => (
+              <TableRow key={entry.id}>
+                <TableCell className="text-muted-foreground">
+                  {new Date(entry.created_at).toLocaleString()}
+                </TableCell>
+                <TableCell>
+                  <Badge variant={entry.action === "granted" ? "success" : "destructive"}>
+                    {entry.action}
+                  </Badge>
+                </TableCell>
+                <TableCell className="text-foreground">{entry.role_name}</TableCell>
+                <TableCell className="text-muted-foreground">{entry.target_user_id}</TableCell>
+                <TableCell className="text-muted-foreground">{entry.actor_id ?? "—"}</TableCell>
+                <TableCell className="text-muted-foreground">{entry.workspace_id ?? "—"}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
     </div>
   )

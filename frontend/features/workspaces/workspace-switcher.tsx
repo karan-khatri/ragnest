@@ -5,6 +5,7 @@ import { useEffect, useState } from "react"
 import { Check, ChevronsUpDown, Plus } from "lucide-react"
 import { toast } from "sonner"
 
+import { Button } from "@/components/ui/button"
 import {
   Dialog,
   DialogContent,
@@ -129,13 +130,15 @@ function CreateWorkspaceDialog({
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
-          <button
+          <Button
             type="submit"
-            disabled={!name.trim() || createWorkspace.isPending}
-            className="flex h-9 w-full items-center justify-center rounded-lg bg-primary text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
+            className="h-9 w-full"
+            loading={createWorkspace.isPending}
+            loadingText="Creating..."
+            disabled={!name.trim()}
           >
-            {createWorkspace.isPending ? "Creating..." : "Create workspace"}
-          </button>
+            Create workspace
+          </Button>
         </form>
       </DialogContent>
     </Dialog>

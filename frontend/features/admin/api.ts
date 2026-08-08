@@ -234,6 +234,17 @@ export function useModelProviders(kind?: string, options?: { activeOnly?: boolea
 export type CreateModelProvider = components["schemas"]["CreateModelProviderRequest"]
 export type UpdateModelProvider = components["schemas"]["UpdateModelProviderRequest"]
 
+// A provider mutation also invalidates the chat feature's ["llm-models"]
+// query (features/chat/api.ts's useLlmModels) - they read the same backend
+// registry but live in different query-key namespaces, so this is the only
+// way an already-open chat tab picks up a newly-added/deactivated model
+// without a full reload (the query client disables refetchOnWindowFocus
+// globally - see lib/query-client.ts).
+function invalidateModelProviderQueries(queryClient: ReturnType<typeof useQueryClient>) {
+  void queryClient.invalidateQueries({ queryKey: ["admin", "model-providers"] })
+  void queryClient.invalidateQueries({ queryKey: ["llm-models"] })
+}
+
 export function useCreateModelProvider() {
   const queryClient = useQueryClient()
   return useMutation({
@@ -241,9 +252,7 @@ export function useCreateModelProvider() {
       const response = await api.POST("/api/v1/admin/model-providers", { body: payload })
       return unwrap(response, "Could not create model provider")
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["admin", "model-providers"] })
-    },
+    onSuccess: () => invalidateModelProviderQueries(queryClient),
   })
 }
 
@@ -263,9 +272,7 @@ export function useUpdateModelProvider() {
       })
       return unwrap(response, "Could not update model provider")
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["admin", "model-providers"] })
-    },
+    onSuccess: () => invalidateModelProviderQueries(queryClient),
   })
 }
 
@@ -278,9 +285,7 @@ export function useDeleteModelProvider() {
       })
       unwrapVoid(response, "Could not delete model provider")
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["admin", "model-providers"] })
-    },
+    onSuccess: () => invalidateModelProviderQueries(queryClient),
   })
 }
 
