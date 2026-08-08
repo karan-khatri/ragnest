@@ -38,9 +38,12 @@ async def test_start_rebuild_index_rejects_a_concurrent_start() -> None:
 async def test_start_rebuild_index_queues_every_reindexable_document() -> None:
     _reset_job()
     documents = [_fake_document("doc-1"), _fake_document("doc-2")]
+    fake_vector_store = MagicMock()
+    fake_vector_store.reset_collection = AsyncMock()
 
     with (
         patch("app.services.reindex.list_reindexable_documents", AsyncMock(return_value=documents)),
+        patch("app.services.reindex.get_vector_store", return_value=fake_vector_store),
         patch("app.services.reindex.asyncio.create_task") as fake_create_task,
     ):
         status = await start_rebuild_index()
@@ -49,6 +52,10 @@ async def test_start_rebuild_index_queues_every_reindexable_document() -> None:
     assert status["total"] == 2
     assert status["processed"] == 0
     assert status["started_at"] is not None
+    # The whole collection must be wiped before any document is reprocessed
+    # (see reset_collection()'s docstring) - not per-document, and not after
+    # the background task starts inserting anything.
+    fake_vector_store.reset_collection.assert_awaited_once()
     fake_create_task.assert_called_once()
     # The mocked create_task() never actually schedules the coroutine it was
     # given - close it explicitly so pytest doesn't warn about it.
@@ -58,27 +65,25 @@ async def test_start_rebuild_index_queues_every_reindexable_document() -> None:
 
 
 async def test_run_rebuild_isolates_a_single_document_failure() -> None:
-    """One document erroring (delete_chunks_for_document raises) doesn't
-    stop the batch - the rest still get processed, and the failure is
-    reflected in the job's `failed` count, not raised."""
+    """One document erroring (ingest_document raises, e.g. a dimension
+    mismatch that survived the collection reset) doesn't stop the batch -
+    the rest still get processed, and the failure is reflected in the job's
+    `failed` count, not raised."""
     _reset_job()
     good = _fake_document("doc-good")
     bad = _fake_document("doc-bad")
 
-    fake_vector_store = MagicMock()
-
-    async def fake_delete_chunks(document_id: str) -> None:
-        if document_id == "doc-bad":
-            raise RuntimeError("weaviate is down")
-
-    fake_vector_store.delete_chunks_for_document = fake_delete_chunks
     fake_storage = MagicMock()
     fake_storage.get_object_bytes = AsyncMock(return_value=b"%PDF-1.4")
     fake_update_status = AsyncMock()
-    fake_ingest_document = AsyncMock()
+
+    async def fake_ingest_side_effect(document: MagicMock, pdf_bytes: bytes) -> None:
+        if document.id == "doc-bad":
+            raise RuntimeError("weaviate is down")
+
+    fake_ingest_document = AsyncMock(side_effect=fake_ingest_side_effect)
 
     with (
-        patch("app.services.reindex.get_vector_store", return_value=fake_vector_store),
         patch("app.services.reindex.get_storage", return_value=fake_storage),
         patch("app.services.reindex.update_status", fake_update_status),
         patch("app.services.reindex.ingest_document", fake_ingest_document),
@@ -89,7 +94,7 @@ async def test_run_rebuild_isolates_a_single_document_failure() -> None:
     assert reindex_module._job["processed"] == 1
     assert reindex_module._job["failed"] == 1
     assert reindex_module._job["finished_at"] is not None
-    fake_ingest_document.assert_awaited_once_with(good, b"%PDF-1.4")
+    fake_ingest_document.assert_any_await(good, b"%PDF-1.4")
 
     _reset_job()
 
@@ -116,11 +121,8 @@ async def test_run_rebuild_bounds_concurrency() -> None:
 
     fake_storage = MagicMock()
     fake_storage.get_object_bytes = fake_get_object_bytes
-    fake_vector_store = MagicMock()
-    fake_vector_store.delete_chunks_for_document = AsyncMock()
 
     with (
-        patch("app.services.reindex.get_vector_store", return_value=fake_vector_store),
         patch("app.services.reindex.get_storage", return_value=fake_storage),
         patch("app.services.reindex.update_status", AsyncMock()),
         patch("app.services.reindex.ingest_document", AsyncMock()),

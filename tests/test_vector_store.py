@@ -83,6 +83,28 @@ async def test_fetch_chunks_by_document_returns_empty_list_for_no_indices() -> N
     fake_client.collections.get.assert_not_called()
 
 
+async def test_reset_collection_deletes_then_recreates_when_it_exists() -> None:
+    store, fake_client = _fake_store()
+    # First exists() check (inside the drop step) sees the old collection;
+    # second (inside ensure_schema, after the delete) sees it's now gone.
+    fake_client.collections.exists.side_effect = [True, False]
+
+    await store.reset_collection()
+
+    fake_client.collections.delete.assert_called_once_with(store._collection_name)
+    fake_client.collections.create.assert_called_once()
+
+
+async def test_reset_collection_skips_delete_when_collection_does_not_exist_yet() -> None:
+    store, fake_client = _fake_store()
+    fake_client.collections.exists.return_value = False
+
+    await store.reset_collection()
+
+    fake_client.collections.delete.assert_not_called()
+    fake_client.collections.create.assert_called_once()
+
+
 async def test_delete_chunks_for_document_deletes_by_document_id_filter() -> None:
     store, fake_client = _fake_store()
     fake_collection = MagicMock()

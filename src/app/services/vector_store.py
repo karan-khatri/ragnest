@@ -66,6 +66,23 @@ class WeaviateStore:
             if prop.name not in existing_names:
                 collection.config.add_property(prop)
 
+    async def reset_collection(self) -> None:
+        """Drops and recreates the collection from scratch. Weaviate locks a
+        collection's vector index to whichever dimension its first inserted
+        object had - deleting individual documents' chunks (delete_chunks_
+        for_document) can't fix a platform-wide embedding_provider switch to
+        a different dimension as long as any other still-unprocessed
+        document's old-dimension vectors remain in the same shared
+        collection (see the comment in upsert_chunks). Called once, up
+        front, by Rebuild Index - not per document."""
+
+        def _drop() -> None:
+            if self._client.collections.exists(self._collection_name):
+                self._client.collections.delete(self._collection_name)
+
+        await asyncio.to_thread(_drop)
+        await asyncio.to_thread(self.ensure_schema)
+
     async def upsert_chunks(
         self,
         document_id: str,
