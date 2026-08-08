@@ -92,6 +92,8 @@ async def get_conversation(
         title=conversation.title,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
+        llm_provider=conversation.llm_provider,
+        llm_model=conversation.llm_model,
         messages=[MessageResponse.model_validate(message) for message in messages],
     )
     return success_response(data=detail, message="Conversation retrieved")

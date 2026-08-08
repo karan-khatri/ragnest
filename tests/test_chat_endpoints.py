@@ -235,6 +235,15 @@ def test_owner_can_change_a_conversations_model() -> None:
     assert response.json()["data"]["llm_provider"] == "grok"
     assert response.json()["data"]["llm_model"] == "grok-4"
 
+    # Regression: GET used to build ConversationDetail without passing
+    # llm_provider/llm_model through, so a change that persisted correctly
+    # (per the PATCH response above) still read back as null on refetch -
+    # the model picker UI never appeared to update after a change.
+    get_response = client.get(f"/api/v1/conversations/{conversation_id}", headers=headers)
+    assert get_response.status_code == 200
+    assert get_response.json()["data"]["llm_provider"] == "grok"
+    assert get_response.json()["data"]["llm_model"] == "grok-4"
+
     # Explicitly clearing back to the platform default (null, not omitted).
     clear_response = client.patch(
         f"/api/v1/conversations/{conversation_id}",
