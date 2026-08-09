@@ -103,8 +103,7 @@ export function Composer({ onSend, disabled, conversationId }: ComposerProps) {
 }
 
 // Files attached here are private to this one conversation - they're never
-// visible from the workspace-wide Documents page or other chats. See
-// docs/DECISIONS.md "Frontend implementation" for the scoping model.
+// visible from the workspace-wide Documents page or other chats.
 function ConversationUploadButton({
   conversationId,
   disabled,

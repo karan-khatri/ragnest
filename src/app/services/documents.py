@@ -85,7 +85,7 @@ async def get_document(document_id: str) -> Document | None:
 
 async def get_document_for_workspace_member(document_id: str, user_id: str) -> Document | None:
     """Documents are workspace-shared, so access is membership-based, not
-    upload-ownership-based - see docs/DECISIONS.md."""
+    upload-ownership-based."""
     document = await get_document(document_id)
     if (
         document is None

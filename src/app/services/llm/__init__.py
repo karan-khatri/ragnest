@@ -33,7 +33,7 @@ async def collect_response(
 # Manual cache keyed by the actual runtime config (not @lru_cache, which
 # would never invalidate) - only reconstructs the provider when an admin has
 # actually changed llm_provider/llm_model (or its base_url/key) via
-# /admin/rag-settings or /admin/model-providers. See docs/DECISIONS.md.
+# /admin/rag-settings or /admin/model-providers.
 _cached_key: tuple[str, str, str | None, str | None] | None = None
 _cached_instance: LLMProvider | None = None
 

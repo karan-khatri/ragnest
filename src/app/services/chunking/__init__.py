@@ -7,8 +7,9 @@ from app.services.rag_settings import get_runtime_settings
 
 __all__ = ["ChunkingStrategy", "get_chunker"]
 
-# Manual cache keyed by the actual runtime config (not @lru_cache, which
-# would never invalidate) - see docs/DECISIONS.md.
+# Manual cache keyed by the actual runtime config, not @lru_cache - an
+# @lru_cache'd factory would keep serving the instance built at process
+# startup forever, silently ignoring any admin change to chunking_strategy.
 _cached_key: str | None = None
 _cached_instance: ChunkingStrategy | None = None
 

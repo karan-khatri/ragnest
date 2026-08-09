@@ -35,7 +35,7 @@ def configure_logging(level: str, log_dir: str = "logs") -> None:
       (so it never also floods the general app log). Every step of every chat
       request - rewrite, vector + BM25 candidates, merge, rerank scores,
       compression input/output, the final prompt and answer - in full, not
-      summarized. See docs/DECISIONS.md for why this is a separate file.
+      summarized.
     """
     log_path = Path(log_dir)
     log_path.mkdir(parents=True, exist_ok=True)

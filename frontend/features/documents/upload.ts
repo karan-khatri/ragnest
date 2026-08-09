@@ -1,6 +1,4 @@
 // Matches the backend's default PDF_MAX_UPLOAD_MB (src/app/core/config.py).
-// TODO: expose this via a public config endpoint instead of duplicating it
-// here - see frontend/PRODUCT.md 6.2.
 export const MAX_UPLOAD_SIZE_MB = 50
 export const MAX_UPLOAD_SIZE_BYTES = MAX_UPLOAD_SIZE_MB * 1024 * 1024
 
@@ -14,8 +12,7 @@ export function validatePdfFile(file: File): string | null {
 
 /**
  * Uploads a file directly to S3 using a presigned POST. Uses XMLHttpRequest
- * (not fetch) because it's the only browser API that reports upload progress
- * - see frontend/PRODUCT.md 6.2 ("real progress, don't fake a spinner").
+ * (not fetch) because it's the only browser API that reports upload progress.
  */
 export function uploadFileToS3(
   uploadUrl: string,

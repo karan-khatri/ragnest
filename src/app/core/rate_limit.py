@@ -9,6 +9,5 @@ from slowapi.util import get_remote_address
 # limit. Accepted for now: closing the "no rate limiting at all" gap matters
 # more than making it airtight against a multi-replica deployment, which this
 # app doesn't run as by default. A shared store (e.g. Redis) would remove that
-# gap if/when multi-replica auth abuse becomes a real threat model - see
-# docs/DECISIONS.md.
+# gap if/when multi-replica auth abuse becomes a real threat model.
 limiter = Limiter(key_func=get_remote_address)

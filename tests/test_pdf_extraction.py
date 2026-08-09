@@ -17,7 +17,7 @@ def test_is_valid_pdf_rejects_non_pdf_bytes() -> None:
 def test_extract_pages_sanitizes_unpaired_surrogates() -> None:
     # A broken PDF font/CID mapping can make pypdf emit unpaired UTF-16
     # surrogates, which can never be UTF-8 encoded - httpx crashes trying to
-    # send them to Ollama otherwise. See docs/DECISIONS.md.
+    # send them to Ollama otherwise.
     fake_page = MagicMock()
     fake_page.extract_text.return_value = "before\ud800after"
     fake_reader = MagicMock()

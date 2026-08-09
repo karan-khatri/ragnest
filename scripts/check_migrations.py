@@ -6,10 +6,10 @@
    had a live-reloading `uvicorn --reload` server pick up and "apply" a
    freshly-generated empty stub before its real content was written -
    silently stamping `alembic_version` as if the migration had actually run,
-   even though the columns/tables it was meant to add never got created (see
-   docs/DECISIONS.md). This script can't prevent that specific race, but it
-   does catch the other way an empty stub can slip through: one committed to
-   git by mistake, never filled in at all.
+   even though the columns/tables it was meant to add never got created.
+   This script can't prevent that specific race, but it does catch the
+   other way an empty stub can slip through: one committed to git by
+   mistake, never filled in at all.
 
 2. A literal `None` constraint name passed to op.drop_constraint(). This is
    what autogenerate emits for an unnamed constraint (e.g. one created via

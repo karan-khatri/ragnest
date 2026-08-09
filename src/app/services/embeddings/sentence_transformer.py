@@ -9,9 +9,9 @@ from app.services.embeddings.base import EmbeddingProvider
 
 class SentenceTransformerEmbeddings(EmbeddingProvider):
     """Local bi-encoder embeddings, no network call per request (unlike the
-    Ollama provider) - only a one-time model download on first use. See
-    docs/DECISIONS.md for the re-ingestion caveat when switching between this
-    and another embedding provider (different vector dimensionality)."""
+    Ollama provider) - only a one-time model download on first use. Switching
+    between this and another embedding provider means existing documents
+    must be re-ingested, since the two use different vector dimensionality."""
 
     def __init__(self, model: str) -> None:
         self._model_name = model

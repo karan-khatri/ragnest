@@ -9,7 +9,7 @@ from app.services.storage import S3Storage
 def test_presign_post_uses_the_public_endpoint_not_the_internal_one() -> None:
     """Presigned URLs are handed to the browser, which can't necessarily
     resolve the same endpoint the backend uses internally (e.g. a Docker
-    service name) - see docs/DECISIONS.md."""
+    service name)."""
     settings = Settings(
         aws_endpoint_url="http://localstack:4566",
         aws_public_endpoint_url="http://localhost:4566",

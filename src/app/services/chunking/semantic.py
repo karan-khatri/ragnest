@@ -131,8 +131,9 @@ class SemanticChunker(ChunkingStrategy):
     semantic (embedding-similarity) grouping. Each resulting chunk is
     prefixed with its section heading and tagged with its source page, so
     retrieval, reranking, and citations all see where it came from. Depends
-    on the currently configured EmbeddingProvider - see docs/DECISIONS.md for
-    the re-ingestion caveat this creates when switching embedding providers."""
+    on the currently configured EmbeddingProvider - switching embedding
+    providers means existing documents must be re-ingested to match the new
+    vector space, there's no automatic migration for already-indexed data."""
 
     def __init__(self) -> None:
         self._segmenter = pysbd.Segmenter(language="en", clean=False)

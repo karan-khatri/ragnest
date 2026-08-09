@@ -44,7 +44,7 @@ async def _make_admin(email: str) -> str:
     """bootstrap_grant_platform_role() is the sanctioned out-of-band way to
     create a rank-0 admin for test setup - grant_platform_role() itself can
     never grant platform_admin to anyone, self included, since nobody starts
-    with a rank below 0. See docs/DECISIONS.md."""
+    with a rank below 0."""
     user = await create_user(email, "supersecret1")
     await bootstrap_grant_platform_role(user.id, "platform_admin")
     return user.id
@@ -257,7 +257,7 @@ async def test_grant_and_revoke_a_custom_platform_role() -> None:
 async def test_platform_admin_cannot_grant_platform_admin_to_another_user() -> None:
     # Confirmed, deliberate consequence of the strict rank rule: rank 0 is
     # off-limits even to its own holders, so a second admin can only ever be
-    # created via bootstrap_grant_platform_role() (see docs/DECISIONS.md).
+    # created via bootstrap_grant_platform_role().
     admin_id = await _make_admin("solo-admin@example.com")
     other_user = await create_user("would-be-second-admin@example.com", "supersecret1")
 

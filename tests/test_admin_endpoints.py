@@ -67,7 +67,7 @@ async def test_admin_cannot_grant_platform_admin_to_another_user() -> None:
     # is rank 0, and no actor - not even an existing platform_admin - can
     # ever grant a role at or above their own rank to anyone, including a
     # second admin account. bootstrap_grant_platform_role() (not reachable
-    # via any endpoint) is the sanctioned way to do that. See docs/DECISIONS.md.
+    # via any endpoint) is the sanctioned way to do that.
     client = TestClient(app)
     admin_token = _register_and_login(client, "role-admin@example.com")
     _register_and_login(client, "future-admin@example.com")
@@ -552,9 +552,9 @@ async def test_admin_can_create_a_custom_role_and_grant_it_to_a_member() -> None
 
 async def test_admin_can_delete_both_seeded_and_custom_roles() -> None:
     # Full control over roles is intentional - deleting a seeded role isn't
-    # blocked, unlike the earlier design. See docs/DECISIONS.md for the
-    # deliberate tradeoff this has on workspace/member creation until the
-    # app next restarts and re-seeds it.
+    # blocked, unlike the earlier design. This is a deliberate tradeoff:
+    # workspace/member creation is affected until the app next restarts and
+    # re-seeds it.
     client = TestClient(app)
     admin_token = _register_and_login(client, "role-deleter@example.com")
     await _promote_to_admin("role-deleter@example.com")

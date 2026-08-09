@@ -54,8 +54,8 @@ async def _to_user_public(user: User) -> UserPublic:
 @limiter.limit("5/minute")
 async def register(request: Request, payload: RegisterRequest) -> APIResponse[UserPublic]:
     user = await create_user(payload.email, payload.password)
-    # Every user needs somewhere to upload/chat immediately - see docs/DECISIONS.md
-    # "Auto-backfill migration" entry for why this mirrors what existing users got.
+    # Every user needs somewhere to upload/chat immediately - mirrors what
+    # existing users got via the auto-backfill migration.
     await create_personal_workspace(user.id)
     return success_response(data=await _to_user_public(user), message="User registered")
 

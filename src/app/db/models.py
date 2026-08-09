@@ -31,7 +31,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     # Platform-level roles live in user_platform_roles, not a column here -
-    # see Permission/Role/UserPlatformRole below and docs/DECISIONS.md.
+    # see Permission/Role/UserPlatformRole below.
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -53,7 +53,7 @@ class Workspace(Base):
     )
     # Soft delete: the row (and everything that references it) is recoverable
     # at the DB level, but delete_workspace() purges the underlying S3
-    # objects/Weaviate vectors immediately - see docs/DECISIONS.md.
+    # objects/Weaviate vectors immediately.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
@@ -120,9 +120,9 @@ class Document(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
-    # Soft delete - see delete_document() in services/documents.py and
-    # docs/DECISIONS.md. The S3 object and Weaviate vectors are purged
-    # immediately on delete; only this row (and its history) survives.
+    # Soft delete - see delete_document() in services/documents.py. The S3
+    # object and Weaviate vectors are purged immediately on delete; only
+    # this row (and its history) survives.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
@@ -141,7 +141,7 @@ class Conversation(Base):
     # Assistant per workspace covers today's single-assistant product; a
     # NULL falls back to the workspace's default Assistant at resolve time
     # rather than requiring a backfill-and-lock-in). See Assistant's
-    # docstring and docs/DECISIONS.md.
+    # docstring below.
     assistant_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("assistants.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -436,8 +436,8 @@ class Assistant(Base):
     (never owns) exactly one active Pipeline and, optionally, one
     PromptCollection, plus N KnowledgeBases via AssistantKnowledgeBase. It's
     the entry point Conversation.assistant_id resolves against to decide
-    behavior - see docs/DECISIONS.md for why Assistant and Pipeline are
-    peers (Pipeline = one retrieve-then-generate composition; a future
+    behavior. Assistant and Pipeline are peers, not parent/child (Pipeline =
+    one retrieve-then-generate composition; a future
     AgentWorkflow = an orchestration of steps, each invoking a Pipeline or a
     Tool) rather than Pipeline being nested inside Assistant.
 
@@ -485,9 +485,9 @@ class AssistantKnowledgeBase(Base):
 
 class Permission(Base):
     """A single grantable capability, e.g. "workspace.manage". See
-    services/permissions.py and docs/DECISIONS.md for the full RBAC design -
-    this replaced User.role/WorkspaceMembership.role being bare string
-    columns with no DB-level validation and no audit trail."""
+    services/permissions.py for the full RBAC design - this replaced
+    User.role/WorkspaceMembership.role being bare string columns with no
+    DB-level validation and no audit trail."""
 
     __tablename__ = "permissions"
 
@@ -518,8 +518,7 @@ class Role(Base):
     greater (more junior) than their own effective rank - never a role at
     their own rank or above, even one they hold themselves. This means rank
     0 becomes permanently frozen via the API once assigned (nobody can ever
-    hold a rank below 0) - a deliberate consequence, not a bug; see
-    docs/DECISIONS.md.
+    hold a rank below 0) - a deliberate consequence, not a bug.
 
     is_system marks the originally-seeded roles (platform_admin,
     workspace_owner, workspace_member) - purely informational (a "built-in"

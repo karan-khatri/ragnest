@@ -238,8 +238,8 @@ async def test_owner_cannot_grant_workspace_owner_to_a_member_but_can_grant_a_cu
     # workspace_owner is rank 0 - under the strict rank rule, even the
     # current owner can't grant it to anyone else via the API ("a role at
     # your own rank"); bootstrap_grant_workspace_role() is the sanctioned
-    # out-of-band escape hatch for that (see docs/DECISIONS.md). A custom
-    # role ranked below the owner (the default for admin-created roles)
+    # out-of-band escape hatch for that. A custom role ranked below the
+    # owner (the default for admin-created roles)
     # works normally through the same endpoint.
     client = TestClient(app)
     owner_token = _register_and_login(client, "promote-owner@example.com")

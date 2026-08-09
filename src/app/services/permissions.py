@@ -263,7 +263,7 @@ def _require_senior(actor_rank: int, target_rank: int) -> None:
     """The core hierarchy rule: an actor may only manage/grant a role whose
     rank is strictly greater (more junior) than their own - never a role at
     their own rank or above, even one they hold themselves. See Role's
-    docstring (db/models.py) and docs/DECISIONS.md for why."""
+    docstring (db/models.py) for why."""
     if actor_rank >= target_rank:
         raise ServiceError("You can't manage a role at or above your own rank", status_code=403)
 
@@ -351,7 +351,7 @@ async def bootstrap_grant_platform_role(target_user_id: str, role_name: str) -> 
     role to anyone via grant_platform_role(), including a second admin
     account, since that's "a role at your own rank." This is the sanctioned
     way to create the first platform_admin or add another one: call it
-    directly from a script/shell, not through the API. See docs/DECISIONS.md."""
+    directly from a script/shell, not through the API."""
     async with async_session_factory() as session:
         role = await _get_role(session, role_name, expected_scope="platform")
         existing = await session.execute(

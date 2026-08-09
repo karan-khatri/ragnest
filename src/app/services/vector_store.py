@@ -50,9 +50,8 @@ class WeaviateStore:
                 self._collection_name,
                 vector_config=Configure.Vectors.self_provided(),
                 # index_null_state is required for Filter(...).is_none(True), which
-                # the retrieval-scoping filter in search() depends on - see
-                # docs/DECISIONS.md. It can only be set at creation time, not
-                # patched onto an existing collection.
+                # the retrieval-scoping filter in search() depends on. It can only
+                # be set at creation time, not patched onto an existing collection.
                 inverted_index_config=Configure.inverted_index(index_null_state=True),
                 properties=properties,
             )

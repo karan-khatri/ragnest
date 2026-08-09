@@ -24,7 +24,7 @@ async def bootstrap_lock() -> AsyncIterator[None]:
     this, two processes starting concurrently can both see "singleton/unique
     row missing," both attempt to INSERT it, and one crashes on boot with an
     IntegrityError - previously an accepted, documented single-replica-only
-    risk (see docs/DECISIONS.md), now fixed for the general case."""
+    risk, now fixed for the general case."""
     async with engine.connect() as conn:
         await conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _BOOTSTRAP_LOCK_KEY})
         try:

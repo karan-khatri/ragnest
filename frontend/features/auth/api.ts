@@ -99,7 +99,7 @@ export async function changePassword(currentPassword: string, newPassword: strin
   unwrapVoid(response, "Could not change password")
 
   // The backend revokes every other refresh token on a successful password
-  // change (see docs/DECISIONS.md) - this device's own session should end
-  // too, so the user re-authenticates with the new password everywhere.
+  // change - this device's own session should end too, so the user
+  // re-authenticates with the new password everywhere.
   logout()
 }

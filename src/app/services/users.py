@@ -92,7 +92,7 @@ async def list_all_users() -> list[User]:
 async def update_user(user_id: str, is_active: bool | None = None) -> User:
     """Role changes go through services/permissions.py's
     grant_platform_role()/revoke_platform_role() instead - roles are no
-    longer a column on User, see docs/DECISIONS.md."""
+    longer a column on User."""
     async with async_session_factory() as session:
         user = await session.get(User, user_id)
         if user is None:

@@ -180,7 +180,7 @@ async def remove_member(workspace_id: str, user_id: str) -> None:
         # members), an unrecoverable lockout. Rank-based rather than tied to
         # the "workspace_owner" role name specifically, since any role can
         # be renamed/re-ranked/replaced by a custom one - see Role's
-        # docstring (db/models.py) and docs/DECISIONS.md.
+        # docstring (db/models.py).
         ranks_result = await session.execute(
             select(WorkspaceMembershipRole.membership_id, Role.rank)
             .join(Role, Role.id == WorkspaceMembershipRole.role_id)
