@@ -165,29 +165,33 @@ export function Sidebar() {
 
       <div className="border-t border-border p-3">
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-sidebar-accent/60"
-            >
-              <Avatar>
-                <AvatarFallback>{(user?.email ?? "?").charAt(0).toUpperCase()}</AvatarFallback>
-              </Avatar>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm text-sidebar-foreground">
-                  {user?.email ?? "Loading…"}
+          <DropdownMenuTrigger
+            render={
+              <button
+                type="button"
+                className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-sidebar-accent/60"
+              >
+                <Avatar>
+                  <AvatarFallback>{(user?.email ?? "?").charAt(0).toUpperCase()}</AvatarFallback>
+                </Avatar>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm text-sidebar-foreground">
+                    {user?.email ?? "Loading…"}
+                  </span>
                 </span>
-              </span>
-              <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            </button>
-          </DropdownMenuTrigger>
+                <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </button>
+            }
+          />
           <DropdownMenuContent align="start" className="w-56">
-            <DropdownMenuItem asChild>
-              <Link href="/settings/profile">
-                <User />
-                Settings
-              </Link>
-            </DropdownMenuItem>
+            <DropdownMenuItem
+              render={
+                <Link href="/settings/profile">
+                  <User />
+                  Settings
+                </Link>
+              }
+            />
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={handleLogout}>
               <LogOut />
@@ -241,16 +245,18 @@ function ConversationRow({
       </Link>
 
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className="absolute top-1/2 right-1.5 -translate-y-1/2 opacity-0 group-hover/row:opacity-100 data-[popup-open]:opacity-100"
-            aria-label={`Options for ${deriveConversationTitle(conversation.title)}`}
-          >
-            <MoreHorizontal className="size-3.5" aria-hidden="true" />
-          </Button>
-        </DropdownMenuTrigger>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="absolute top-1/2 right-1.5 -translate-y-1/2 opacity-0 group-hover/row:opacity-100 data-popup-open:opacity-100"
+              aria-label={`Options for ${deriveConversationTitle(conversation.title)}`}
+            >
+              <MoreHorizontal className="size-3.5" aria-hidden="true" />
+            </Button>
+          }
+        />
         <DropdownMenuContent align="end">
           <DropdownMenuItem onClick={() => setRenameOpen(true)}>
             <Pencil />
@@ -260,7 +266,7 @@ function ConversationRow({
             trigger={
               <DropdownMenuItem
                 className="text-destructive [&_svg]:text-destructive"
-                onSelect={(event) => event.preventDefault()}
+                closeOnClick={false}
               >
                 <Trash2 />
                 Delete

@@ -50,17 +50,19 @@ export function WorkspaceSwitcher() {
     <>
       <div className="px-3 pt-2">
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="flex h-9 w-full items-center justify-between rounded-lg border border-border px-3 text-sm font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent/60"
-            >
-              <span className="min-w-0 truncate">
-                {activeWorkspace?.name ?? "Select workspace"}
-              </span>
-              <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            </button>
-          </DropdownMenuTrigger>
+          <DropdownMenuTrigger
+            render={
+              <button
+                type="button"
+                className="flex h-9 w-full items-center justify-between rounded-lg border border-border px-3 text-sm font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent/60"
+              >
+                <span className="min-w-0 truncate">
+                  {activeWorkspace?.name ?? "Select workspace"}
+                </span>
+                <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </button>
+            }
+          />
           <DropdownMenuContent align="start" className="w-56">
             {workspaces?.map((workspace) => (
               <DropdownMenuItem

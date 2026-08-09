@@ -7,6 +7,7 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
@@ -40,37 +41,40 @@ export function RoleAssignmentMenu({
 }: RoleAssignmentMenuProps) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm" disabled={disabled} className="gap-1">
-          Roles
-          <ChevronDown className="size-3.5" aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger
+        render={
+          <Button variant="outline" size="sm" disabled={disabled} className="gap-1">
+            Roles
+            <ChevronDown className="size-3.5" aria-hidden="true" />
+          </Button>
+        }
+      />
       <DropdownMenuContent align="end" className="w-64">
-        <DropdownMenuLabel>
-          {scopeLabel}{" "}
-          {myRank !== null ? <span className="text-muted-foreground/70">(your rank: {myRank})</span> : null}
-        </DropdownMenuLabel>
-        {roles.length === 0 ? (
-          <p className="px-2 py-1.5 text-xs text-muted-foreground">{emptyMessage}</p>
-        ) : (
-          roles.map((role) => {
-            const granted = grantedRoleNames.includes(role.name)
-            const tooSenior = myRank === null || role.rank <= myRank
-            return (
-              <DropdownMenuCheckboxItem
-                key={role.name}
-                checked={granted}
-                disabled={pending || tooSenior}
-                title={tooSenior ? "You can't manage a role at or above your own rank" : undefined}
-                onSelect={(event) => event.preventDefault()}
-                onCheckedChange={() => onToggle(role.name, granted)}
-              >
-                {role.name} <span className="text-muted-foreground/70">(rank {role.rank})</span>
-              </DropdownMenuCheckboxItem>
-            )
-          })
-        )}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>
+            {scopeLabel}{" "}
+            {myRank !== null ? <span className="text-muted-foreground/70">(your rank: {myRank})</span> : null}
+          </DropdownMenuLabel>
+          {roles.length === 0 ? (
+            <p className="px-2 py-1.5 text-xs text-muted-foreground">{emptyMessage}</p>
+          ) : (
+            roles.map((role) => {
+              const granted = grantedRoleNames.includes(role.name)
+              const tooSenior = myRank === null || role.rank <= myRank
+              return (
+                <DropdownMenuCheckboxItem
+                  key={role.name}
+                  checked={granted}
+                  disabled={pending || tooSenior}
+                  title={tooSenior ? "You can't manage a role at or above your own rank" : undefined}
+                  onCheckedChange={() => onToggle(role.name, granted)}
+                >
+                  {role.name} <span className="text-muted-foreground/70">(rank {role.rank})</span>
+                </DropdownMenuCheckboxItem>
+              )
+            })
+          )}
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   )
