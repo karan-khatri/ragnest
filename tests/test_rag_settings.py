@@ -156,7 +156,8 @@ async def test_list_model_providers_filters_by_kind() -> None:
 
     assert all(p.kind == "llm" for p in llm_providers)
     assert all(p.kind == "embedding" for p in embedding_providers)
-    assert {p.provider for p in llm_providers} == {"ollama", "grok"}
+    assert {p.provider for p in llm_providers} == {"ollama"}
+    assert {p.model_name for p in llm_providers} == {"llama3.2", "qwen3:4b", "gemma3", "qwen3.5"}
 
 
 async def test_create_prompt_template_starts_at_version_one() -> None:

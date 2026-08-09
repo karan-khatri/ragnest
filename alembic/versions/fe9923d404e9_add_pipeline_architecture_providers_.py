@@ -285,8 +285,9 @@ def upgrade() -> None:
 
 
 def _seed_default_pipeline_and_assistants() -> str:
-    """Seeds the 5 ModelProvider rows matching today's env-sourced defaults
-    (core/config.py), one GenerationConfig/RetrievalConfig/IndexConfig from
+    """Seeds the 7 ModelProvider rows matching today's env-sourced defaults
+    (core/config.py) plus 3 additional local Ollama LLMs available for
+    selection out of the box - one GenerationConfig/RetrievalConfig/IndexConfig from
     those same defaults, one active Pipeline composing them, and one default
     Assistant per existing Workspace bound to that Pipeline - so a fresh
     migration produces immediately-usable data instead of empty catalog
@@ -367,7 +368,9 @@ def _seed_default_pipeline_and_assistants() -> str:
     )
 
     ollama_llm_id = str(uuid.uuid4())
-    grok_llm_id = str(uuid.uuid4())
+    qwen3_4b_llm_id = str(uuid.uuid4())
+    gemma3_llm_id = str(uuid.uuid4())
+    qwen35_llm_id = str(uuid.uuid4())
     ollama_embedding_id = str(uuid.uuid4())
     st_embedding_id = str(uuid.uuid4())
     cross_encoder_id = str(uuid.uuid4())
@@ -383,10 +386,26 @@ def _seed_default_pipeline_and_assistants() -> str:
                 "created_at": now,
             },
             {
-                "id": grok_llm_id,
+                "id": qwen3_4b_llm_id,
                 "kind": "llm",
-                "provider": "grok",
-                "model_name": "grok-4",
+                "provider": "ollama",
+                "model_name": "qwen3:4b",
+                "is_active": True,
+                "created_at": now,
+            },
+            {
+                "id": gemma3_llm_id,
+                "kind": "llm",
+                "provider": "ollama",
+                "model_name": "gemma3",
+                "is_active": True,
+                "created_at": now,
+            },
+            {
+                "id": qwen35_llm_id,
+                "kind": "llm",
+                "provider": "ollama",
+                "model_name": "qwen3.5",
                 "is_active": True,
                 "created_at": now,
             },
@@ -416,7 +435,8 @@ def _seed_default_pipeline_and_assistants() -> str:
             },
         ],
     )
-    del grok_llm_id, st_embedding_id  # seeded for future use, not referenced by the default pipeline itself
+    # seeded for future use, not referenced by the default pipeline itself
+    del qwen3_4b_llm_id, gemma3_llm_id, qwen35_llm_id, st_embedding_id
 
     generation_config_id = str(uuid.uuid4())
     bind.execute(

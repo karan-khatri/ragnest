@@ -71,11 +71,14 @@ services:
       retries: 10
       start_period: 10s
 
-  # One-shot: pulls the two models the app needs by default (LLM_PROVIDER=ollama,
-  # OLLAMA_EMBEDDING_MODEL=mxbai-embed-large) so a fresh clone has zero manual
-  # setup. First run downloads a few GB; subsequent runs are instant since
-  # ollama_data persists the model cache. Not needed if you set LLM_PROVIDER=grok
-  # and/or EMBEDDING_PROVIDER=sentence_transformers instead.
+  # One-shot: pulls every model the seeded ModelProvider registry references
+  # (see alembic/versions/fe9923d404e9's data-seeding step) so a fresh clone
+  # has zero manual setup - four local Ollama LLMs (llama3.2 is the default
+  # pipeline's model; qwen3:4b, gemma3, and qwen3.5 are seeded but available
+  # for selection) plus the default embedding model. Everything here runs
+  # fully locally through Ollama - no cloud API keys needed. First run
+  # downloads several GB across all four LLMs; subsequent runs are instant
+  # since ollama_data persists the model cache.
   ollama-init:
     image: ollama/ollama:latest
     depends_on:
@@ -85,7 +88,7 @@ services:
       - OLLAMA_HOST=http://ollama:11434
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - "ollama pull llama3.2 && ollama pull mxbai-embed-large"
+      - "ollama pull llama3.2 && ollama pull qwen3:4b && ollama pull gemma3 && ollama pull qwen3.5 && ollama pull mxbai-embed-large"
     restart: "no"
 
   backend:

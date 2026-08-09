@@ -14,9 +14,7 @@ docker compose up --build
 
 Then open **http://localhost:3000**.
 
-**First run only:** an `ollama-init` service pulls the two models the app needs by default (`llama3.2` for chat, `mxbai-embed-large` for embeddings) - a few GB, so the first `docker compose up` can take several minutes depending on your connection. Everything else (migrations, the S3 bucket, the SQS queue, the Weaviate schema) bootstraps itself automatically on backend startup. Subsequent runs are fast - models and the Postgres/Weaviate/LocalStack data all persist in named volumes, so nothing re-downloads or re-initializes.
-
-If you'd rather not download local models at all, set `LLM_PROVIDER=grok` (needs a `GROK_API_KEY` from [console.x.ai](https://console.x.ai)) and/or `EMBEDDING_PROVIDER=sentence_transformers` as `environment:` overrides on the `backend` service in `docker-compose.yml`, and you can drop the `ollama`/`ollama-init` services entirely.
+**First run only:** an `ollama-init` service pulls every model the seeded registry needs (`llama3.2`, `qwen3:4b`, `gemma3`, and `qwen3.5` for chat, `mxbai-embed-large` for embeddings) - several GB across all five, so the first `docker compose up` can take a while depending on your connection. Everything runs fully locally through Ollama, no API keys needed. Everything else (migrations, the S3 bucket, the SQS queue, the Weaviate schema, the model registry) bootstraps itself automatically on backend startup. Subsequent runs are fast - models and the Postgres/Weaviate/LocalStack data all persist in named volumes, so nothing re-downloads or re-initializes.
 
 To stop everything: `docker compose down` (add `-v` to also wipe all data and pulled models).
 

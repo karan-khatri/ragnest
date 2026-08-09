@@ -86,9 +86,11 @@ class RuntimeRagConfig:
     the currently active Pipeline (see db/models.py's Pipeline docstring),
     joined through its GenerationConfig/RetrievalConfig/IndexConfig and
     their referenced ModelProviders/PromptTemplates. Set once at startup by
-    load_runtime_settings() and refreshed by update_runtime_settings() - see
-    docs/DECISIONS.md for why this isn't re-resolved from the DB per
-    request."""
+    load_runtime_settings() and refreshed by update_runtime_settings() -
+    kept in memory rather than re-resolved from the DB on every request,
+    since the reranker/embedding providers load real ML models in their
+    constructors and reconstructing them per request would reload a model
+    on every single chat message."""
 
     pipeline_id: str
     # The active IndexConfig's own id - stamped onto Document.index_config_id
@@ -199,10 +201,20 @@ async def seed_default_pipeline() -> None:
             return
 
         settings = get_settings()
-        now_providers: dict[str, ModelProvider] = {}
+        # Keyed by (kind, provider, model_name), not just (kind, provider) -
+        # there are now 4 "llm"/"ollama" rows below (settings.llm_model plus
+        # 3 more available for selection out of the box), and a (kind,
+        # provider)-only key would collide, silently pointing the default
+        # pipeline at whichever row happened to be seeded last.
+        now_providers: dict[tuple[str, str, str], ModelProvider] = {}
+        # The 3 extra ollama LLM rows (beyond settings.llm_model) mirror the
+        # migration's seed data (fe9923d404e9) - available for selection out
+        # of the box, not referenced by the default pipeline itself.
         for kind, provider, model_name in (
             ("llm", "ollama", settings.llm_model),
-            ("llm", "grok", "grok-4"),
+            ("llm", "ollama", "qwen3:4b"),
+            ("llm", "ollama", "gemma3"),
+            ("llm", "ollama", "qwen3.5"),
             ("embedding", "ollama", settings.ollama_embedding_model),
             ("embedding", "sentence_transformers", settings.st_embedding_model),
             ("reranker", "cross_encoder", settings.rag_reranker_model),
@@ -211,12 +223,12 @@ async def seed_default_pipeline() -> None:
                 id=str(uuid.uuid4()), kind=kind, provider=provider, model_name=model_name, is_active=True
             )
             session.add(row)
-            now_providers[f"{kind}:{provider}"] = row
+            now_providers[(kind, provider, model_name)] = row
         await session.flush()
 
         generation_config = GenerationConfig(
             id=str(uuid.uuid4()),
-            llm_provider_id=now_providers["llm:ollama"].id,
+            llm_provider_id=now_providers[("llm", "ollama", settings.llm_model)].id,
             temperature=settings.llm_temperature,
             top_p=1.0,
             response_format="markdown",
@@ -230,7 +242,7 @@ async def seed_default_pipeline() -> None:
             similarity_threshold=0.0,
             search_type="auto",
             hybrid_alpha=0.5,
-            reranker_provider_id=now_providers["reranker:cross_encoder"].id,
+            reranker_provider_id=now_providers[("reranker", "cross_encoder", settings.rag_reranker_model)].id,
             enable_query_rewrite=True,
             enable_context_compression=True,
             enable_multi_query=False,
@@ -242,7 +254,7 @@ async def seed_default_pipeline() -> None:
             chunk_size=settings.chunk_size,
             chunk_overlap=settings.chunk_overlap,
             semantic_similarity_threshold=settings.semantic_chunk_similarity_threshold,
-            embedding_provider_id=now_providers["embedding:ollama"].id,
+            embedding_provider_id=now_providers[("embedding", "ollama", settings.ollama_embedding_model)].id,
         )
         session.add_all([generation_config, retrieval_config, index_config])
         await session.flush()
@@ -559,7 +571,7 @@ async def _get_or_create_prompt_collection(session) -> PromptCollection:
     elsewhere in this schema, so prompts managed via the admin RAG-settings
     API are pragmatically homed in a single well-known collection under
     whichever workspace was created first. Revisit if/when prompt
-    management needs to be genuinely per-workspace - see docs/DECISIONS.md."""
+    management needs to be genuinely per-workspace."""
     existing = (
         await session.execute(select(PromptCollection).where(PromptCollection.name == "Platform Defaults"))
     ).scalars().first()
@@ -768,7 +780,7 @@ async def update_runtime_settings(updated_by: str, **changes: object) -> Runtime
     if idx_changes:
         logger.warning(
             "Index configuration changed (%s) - existing documents won't reflect the new chunking/"
-            "embedding settings until reindexed. See docs/DECISIONS.md.",
+            "embedding settings until reindexed.",
             sorted(idx_changes),
         )
     return _current
