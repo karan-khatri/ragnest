@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     llm_provider: str = "ollama"
     llm_model: str = "llama3.2"
     llm_temperature: float = 0.7
+    llm_request_timeout_seconds: float = 3000.0
     rag_top_k: int = 5
     rag_candidate_pool_size: int = 40
     rag_reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"

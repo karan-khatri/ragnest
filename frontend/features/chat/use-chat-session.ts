@@ -4,7 +4,7 @@ import { useCallback, useRef, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
 import { type Citation, type Message, useConversation } from "./api"
-import { streamMessage } from "./stream"
+import { streamMessage, type PipelineStageEvent } from "./stream"
 
 export function useChatSession(conversationId: string | null) {
   const queryClient = useQueryClient()
@@ -12,6 +12,7 @@ export function useChatSession(conversationId: string | null) {
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null)
   const [streamingText, setStreamingText] = useState<string | null>(null)
   const [streamingCitations, setStreamingCitations] = useState<Citation[]>([])
+  const [currentStage, setCurrentStage] = useState<PipelineStageEvent | null>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -24,6 +25,7 @@ export function useChatSession(conversationId: string | null) {
       setPendingUserMessage(content)
       setStreamingText("")
       setStreamingCitations([])
+      setCurrentStage(null)
       setIsStreaming(true)
 
       const controller = new AbortController()
@@ -33,18 +35,27 @@ export function useChatSession(conversationId: string | null) {
         conversationId,
         content,
         signal: controller.signal,
-        onChunk: (chunk) => setStreamingText((prev) => (prev ?? "") + chunk),
+        onStage: (stage) => setCurrentStage(stage),
+        // The first answer token means generation is actively producing
+        // text, not just "about to start" - clear the stage indicator so
+        // it doesn't sit stale next to real streamed content.
+        onChunk: (chunk) => {
+          setCurrentStage(null)
+          setStreamingText((prev) => (prev ?? "") + chunk)
+        },
         onCitations: (citations) => setStreamingCitations(citations),
         onDone: () => {
           setIsStreaming(false)
           setPendingUserMessage(null)
           setStreamingText(null)
           setStreamingCitations([])
+          setCurrentStage(null)
           void queryClient.invalidateQueries({ queryKey: ["conversations", conversationId] })
           void queryClient.invalidateQueries({ queryKey: ["conversations"] })
         },
         onError: (err) => {
           setIsStreaming(false)
+          setCurrentStage(null)
           setError(err.message)
         },
       })
@@ -67,6 +78,7 @@ export function useChatSession(conversationId: string | null) {
     messages,
     streamingText,
     streamingCitations,
+    currentStage,
     isStreaming,
     error,
     isLoading,

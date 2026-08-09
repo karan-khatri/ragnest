@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.v1.endpoints.chat import _run_pipeline
 from app.main import app
-from app.services.rag import ChatResult, Citation
+from app.services.rag import ChatResult, Citation, PipelineStage
 
 pytestmark = pytest.mark.usefixtures("test_db")
 
@@ -214,6 +217,188 @@ def test_send_message_streams_citations_event_and_persists_them() -> None:
     ]
     assert assistant_message["llm_provider"] == "ollama"
     assert assistant_message["llm_model"] == "llama3.2"
+
+
+def test_send_message_streams_pipeline_stage_events_before_the_answer() -> None:
+    """Regression test for the progress-stage SSE events: the frontend needs
+    these, in order, before the first answer token - especially on slow/
+    CPU-only local inference where the gap before the first token can be
+    long enough that a blank UI looks broken rather than busy."""
+    client = TestClient(app)
+    token = _register_and_login(client, "stageuser@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=headers
+    ).json()["data"]["id"]
+
+    async def fake_stream_chat_response(
+        workspace_id: str,
+        conversation_id: str,
+        query: str,
+        history: list[object],
+        llm_provider: str | None = None,
+        llm_model: str | None = None,
+    ) -> AsyncIterator[str | ChatResult | PipelineStage]:
+        yield PipelineStage(stage="rewrite", label="Understanding your question…")
+        yield PipelineStage(stage="retrieve", label="Searching your documents…")
+        yield PipelineStage(stage="rerank", label="Ranking the best matches…")
+        yield PipelineStage(stage="generate", label="Generating your answer…")
+        yield "The answer"
+        yield ChatResult(citations=[], llm_provider="ollama", llm_model="llama3.2")
+
+    with (
+        patch("app.api.v1.endpoints.chat.stream_chat_response", fake_stream_chat_response),
+        patch(
+            "app.api.v1.endpoints.chat.generate_conversation_title",
+            AsyncMock(return_value="A title"),
+        ),
+    ):
+        response = client.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            json={"content": "What does the policy say?"},
+            headers=headers,
+        )
+
+    assert response.status_code == 200
+    stage_order = ["rewrite", "retrieve", "rerank", "generate"]
+    last_index = -1
+    for stage in stage_order:
+        line = f'event: stage\ndata: {{"stage": "{stage}"'
+        index = response.text.find(line)
+        assert index != -1, f"missing stage event for {stage!r}"
+        assert index > last_index, f"stage {stage!r} arrived out of order"
+        last_index = index
+    # Every stage event must land before the first answer chunk, not after.
+    assert last_index < response.text.find('data: "The answer"')
+
+
+async def test_pipeline_persists_the_full_answer_even_when_nobody_reads_the_queue() -> None:
+    """Regression test for the disconnect-survival guarantee: _run_pipeline()
+    must fully generate and persist the answer even if its output queue is
+    never drained - simulating a client that disconnects immediately and
+    never comes back to read a single byte. Before this was split into its
+    own task, a disconnected client left the generator driving the pipeline
+    suspended indefinitely (Starlette's StreamingResponse doesn't call
+    aclose() on it, it just stops pulling), so the answer could be silently
+    truncated or never saved at all."""
+    client = TestClient(app)
+    token = _register_and_login(client, "disconnect-user@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=headers
+    ).json()["data"]["id"]
+
+    async def fake_stream_chat_response(
+        workspace_id: str,
+        conversation_id: str,
+        query: str,
+        history: list[object],
+        llm_provider: str | None = None,
+        llm_model: str | None = None,
+    ) -> AsyncIterator[str | ChatResult | PipelineStage]:
+        yield PipelineStage(stage="generate", label="Generating your answer…")
+        yield "The full "
+        yield "answer, saved "
+        yield "in full."
+        yield ChatResult(citations=[], llm_provider="ollama", llm_model="llama3.2")
+
+    # A real, never-drained queue - nothing ever calls .get() on it, exactly
+    # like a client that vanished before the response stream was consumed.
+    abandoned_queue: asyncio.Queue = asyncio.Queue()
+
+    with patch("app.api.v1.endpoints.chat.stream_chat_response", fake_stream_chat_response):
+        await _run_pipeline(
+            conversation_id, workspace_id, "Are you there?", [], None, None, True, abandoned_queue,
+        )
+
+    # _run_pipeline() alone doesn't add the user's own message (that's
+    # send_message()'s job, before it schedules this as a task) - only the
+    # assistant reply this function itself persists is expected here.
+    detail = client.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()["data"]
+    assert len(detail["messages"]) == 1
+    assert detail["messages"][0]["content"] == "The full answer, saved in full."
+
+
+def test_send_message_streams_an_error_event_when_generation_raises() -> None:
+    """Regression test: a pipeline failure with zero tokens ever generated
+    used to go straight from the last stage event to [DONE] with nothing in
+    between - indistinguishable, on the frontend, from a real but empty
+    answer. It must now surface a named event: error line before [DONE]."""
+    client = TestClient(app)
+    token = _register_and_login(client, "error-user@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=headers
+    ).json()["data"]["id"]
+
+    async def fake_stream_chat_response_raises(
+        workspace_id: str,
+        conversation_id: str,
+        query: str,
+        history: list[object],
+        llm_provider: str | None = None,
+        llm_model: str | None = None,
+    ) -> AsyncIterator[str]:
+        raise RuntimeError("the model backend is unreachable")
+        yield ""  # pragma: no cover - makes this a generator, never reached
+
+    with patch("app.api.v1.endpoints.chat.stream_chat_response", fake_stream_chat_response_raises):
+        response = client.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            json={"content": "Hello?"},
+            headers=headers,
+        )
+
+    assert response.status_code == 200
+    assert "event: error" in response.text
+    assert "Something went wrong generating a response" in response.text
+    assert "data: [DONE]" in response.text
+    # Nothing was ever generated, so nothing should have been persisted.
+    detail = client.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()["data"]
+    assert len(detail["messages"]) == 1  # just the user's own message
+
+
+def test_send_message_streams_a_timeout_specific_error_message() -> None:
+    """A timeout gets a distinct, more informative message than a generic
+    failure - it's the single most likely real-world failure mode on
+    CPU-only local inference, so it's worth telling the user what actually
+    happened instead of a one-size-fits-all error string."""
+    client = TestClient(app)
+    token = _register_and_login(client, "timeout-user@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=headers
+    ).json()["data"]["id"]
+
+    async def fake_stream_chat_response_times_out(
+        workspace_id: str,
+        conversation_id: str,
+        query: str,
+        history: list[object],
+        llm_provider: str | None = None,
+        llm_model: str | None = None,
+    ) -> AsyncIterator[str]:
+        raise httpx.ReadTimeout("timed out")
+        yield ""  # pragma: no cover - makes this a generator, never reached
+
+    with patch("app.api.v1.endpoints.chat.stream_chat_response", fake_stream_chat_response_times_out):
+        response = client.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            json={"content": "Hello?"},
+            headers=headers,
+        )
+
+    assert response.status_code == 200
+    assert "event: error" in response.text
+    assert "took too long to respond and timed out" in response.text
 
 
 def test_owner_can_change_a_conversations_model() -> None:

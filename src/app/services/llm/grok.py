@@ -18,7 +18,7 @@ class GrokProvider(LLMProvider):
         self._client = httpx.AsyncClient(
             base_url=base_url or settings.grok_base_url,
             headers={"Authorization": f"Bearer {api_key or settings.grok_api_key}"},
-            timeout=120.0,
+            timeout=settings.llm_request_timeout_seconds,
         )
 
     async def stream_generate(

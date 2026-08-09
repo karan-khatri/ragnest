@@ -27,6 +27,7 @@ services:
       - EXTRA_CORS_ALLOWED_ORIGINS=*
       - SERVICES=s3,sqs
       - DEBUG=0
+      - PERSISTENCE=1
     volumes:
       - localstack_data:/var/lib/localstack
     healthcheck:
@@ -113,7 +114,7 @@ services:
       - AWS_ENDPOINT_URL=http://localstack:4566
       # Public/browser-facing: presigned S3 uploads go straight from the
       # browser to LocalStack, so this must be the host-published port, not
-      # the internal service name. See docs/DECISIONS.md.
+      # the internal service name.
       - AWS_PUBLIC_ENDPOINT_URL=http://localhost:4566
       - WEAVIATE_URL=http://weaviate:8080
       - OLLAMA_BASE_URL=http://ollama:11434

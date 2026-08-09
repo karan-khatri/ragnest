@@ -220,11 +220,25 @@ curl -s -N -X POST http://localhost:8123/api/v1/conversations/<conversation_id>/
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <access_token>" \
   -d '{"content": "What does my document say about X?"}'
-# -> data: "partial "
+# -> event: stage
+#    data: {"stage": "rewrite", "label": "Understanding your question…"}
+#    event: stage
+#    data: {"stage": "retrieve", "label": "Searching your documents…"}
+#    event: stage
+#    data: {"stage": "rerank", "label": "Ranking the best matches…"}
+#    event: stage
+#    data: {"stage": "generate", "label": "Generating your answer…"}
+#    data: "partial "
 #    data: "response "
 #    data: "text..."
 #    event: citations
 #    data: [{"document": "policy.pdf", "page": 4, "section": "Authentication", "score": 0.94}]
+#    data: [DONE]
+#
+# If generation itself fails server-side (e.g. the LLM request times out with
+# zero tokens produced), an event: error line replaces the answer/citations:
+#    event: error
+#    data: {"message": "The model took too long to respond and timed out..."}
 #    data: [DONE]
 
 # 3. Fetch the full conversation (persisted user + assistant messages, citations included)
@@ -232,7 +246,7 @@ curl -s http://localhost:8123/api/v1/conversations/<conversation_id> \
   -H "Authorization: Bearer <access_token>"
 ```
 
-Each SSE `data:` line is a JSON-encoded string chunk (not raw text — this correctly handles chunks containing newlines). Exactly one named `event: citations` line is sent right before the end of the stream, carrying a JSON array of `{document, page, section, score}` objects for the chunks the answer was actually built from (empty array if none, e.g. for a translation request - see "Intent classification" below). The stream always ends with a literal `data: [DONE]`.
+Before any answer text, zero or more named `event: stage` lines mark pipeline progress (`rewrite` → `retrieve`/`rerank` → optionally `compress` → `generate` - `retrieve`/`rerank` are skipped for a translation request, which never runs retrieval; `compress` only appears when context compression is actually enabled). Each SSE `data:` line for the answer itself is a JSON-encoded string chunk (not raw text — this correctly handles chunks containing newlines). Exactly one named `event: citations` line is sent right before the end of the stream, carrying a JSON array of `{document, page, section, score}` objects for the chunks the answer was actually built from (empty array if none, e.g. for a translation request - see "Intent classification" below). If generation itself fails (e.g. an LLM request timing out with zero tokens ever produced), a named `event: error` line carrying `{message}` is sent instead of citations - generation runs in its own background task decoupled from the HTTP response (see `_run_pipeline` in `src\app\api\v1\endpoints\chat.py`), so a client disconnect never truncates or silently loses an in-progress answer, and a real generation failure is always surfaced as a named error event rather than going quiet. The stream always ends with a literal `data: [DONE]` regardless of success or failure.
 
 ### How it works
 

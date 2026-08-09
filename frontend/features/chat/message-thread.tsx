@@ -8,11 +8,13 @@ import { Alert } from "@/components/ui/alert"
 import { Skeleton } from "@/components/ui/skeleton"
 
 import type { Citation, Message } from "./api"
+import type { PipelineStageEvent } from "./stream"
 
 interface MessageThreadProps {
   messages: Message[]
   streamingText: string | null
   streamingCitations?: Citation[]
+  currentStage?: PipelineStageEvent | null
   isStreaming: boolean
   isLoading: boolean
   error: string | null
@@ -24,6 +26,7 @@ export function MessageThread({
   messages,
   streamingText,
   streamingCitations = [],
+  currentStage = null,
   isStreaming,
   isLoading,
   error,
@@ -76,12 +79,24 @@ export function MessageThread({
 
         {isStreaming ? (
           <div className="text-[15px] leading-7 text-foreground/90">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{streamingText || ""}</ReactMarkdown>
-            <span
-              aria-hidden="true"
-              className="ml-0.5 inline-block h-[1.1em] w-[2px] translate-y-[2px] animate-pulse bg-primary align-baseline"
-            />
-            <span className="sr-only">Response is still generating.</span>
+            {currentStage && !streamingText ? (
+              // Shown for the gap before the first answer token - can be a
+              // genuinely long wait on CPU-only local inference, so this
+              // says what's actually happening instead of a bare spinner.
+              <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+                <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary" aria-hidden="true" />
+                {currentStage.label}
+              </div>
+            ) : (
+              <>
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{streamingText || ""}</ReactMarkdown>
+                <span
+                  aria-hidden="true"
+                  className="ml-0.5 inline-block h-[1.1em] w-[2px] translate-y-[2px] animate-pulse bg-primary align-baseline"
+                />
+                <span className="sr-only">Response is still generating.</span>
+              </>
+            )}
             <CitationList citations={streamingCitations} />
           </div>
         ) : null}

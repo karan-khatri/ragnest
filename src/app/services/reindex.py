@@ -33,7 +33,7 @@ class RebuildStatus(TypedDict):
 # gets wiped and every reindexable document re-ingested from scratch again,
 # same as any other run). This does mean the job's progress is lost (and
 # must be restarted, not resumed) if the process restarts mid-run - an
-# accepted tradeoff for this pass, not an oversight; see docs/DECISIONS.md.
+# accepted tradeoff, not an oversight.
 _job: RebuildStatus = {
     "status": "idle",
     "total": 0,
@@ -61,11 +61,11 @@ async def start_rebuild_index() -> RebuildStatus:
     # Wipe the whole collection before reprocessing anything, not just each
     # document's own chunks - the embedding provider driving this rebuild
     # may have a different vector dimension than whatever's currently
-    # stored (exactly how a mid-flight embedding_provider change previously
-    # broke every new upload with a Weaviate dimension-mismatch error, see
-    # docs/DECISIONS.md), and a per-document delete-then-reinsert can't fix
-    # that as long as any other still-untouched document's old-dimension
-    # vectors remain in the same shared collection.
+    # stored (a mid-flight embedding_provider change can otherwise break
+    # every new upload with a Weaviate dimension-mismatch error), and a
+    # per-document delete-then-reinsert can't fix that as long as any other
+    # still-untouched document's old-dimension vectors remain in the same
+    # shared collection.
     await get_vector_store().reset_collection()
     asyncio.create_task(_run_rebuild(documents), name="rebuild-index")
     return get_rebuild_status()

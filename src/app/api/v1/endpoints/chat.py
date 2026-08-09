@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
+import httpx
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import get_current_user
 from app.core.exceptions import ServiceError
 from app.core.responses import success_response
-from app.db.models import User
+from app.db.models import Message, User
 from app.schemas.chat import (
     ConversationDetail,
     ConversationResponse,
@@ -32,7 +34,7 @@ from app.services.conversations import (
     update_conversation_model,
     update_title,
 )
-from app.services.rag import ChatResult, generate_conversation_title, stream_chat_response
+from app.services.rag import ChatResult, PipelineStage, generate_conversation_title, stream_chat_response
 from app.services.rag_settings import list_model_providers
 from app.services.workspaces import is_member
 
@@ -141,8 +143,7 @@ async def list_llm_models(
     # Reads the same ModelProvider registry admins manage under
     # /admin/model-providers (kind="llm", active only) - there is exactly
     # one place a model becomes selectable anywhere in the app now, not a
-    # separate hardcoded list an admin action silently didn't reach. See
-    # docs/DECISIONS.md.
+    # separate hardcoded list an admin action silently didn't reach.
     providers = await list_model_providers(kind="llm")
     return success_response(
         data=[
@@ -173,6 +174,109 @@ async def delete_conversation_endpoint(
     return success_response(data=None, message="Conversation deleted")
 
 
+async def _persist_assistant_reply(
+    conversation_id: str,
+    user_content: str,
+    is_first_exchange: bool,
+    collected: str,
+    citations: list[dict],
+    used_provider: str | None,
+    used_model: str | None,
+) -> None:
+    """Runs once generation ends (success or error) - saves whatever was
+    actually generated, then best-effort titles the conversation on its
+    first exchange. A title-generation failure must never break the actual
+    chat response, which has already been persisted by the time this runs.
+    Called from _run_pipeline()'s own finally block, not tied to whether a
+    client is still listening - see that function's docstring for why."""
+    if not collected:
+        return
+    await add_message(
+        conversation_id, "assistant", collected,
+        citations=citations or None, llm_provider=used_provider, llm_model=used_model,
+    )
+    if not is_first_exchange:
+        return
+    try:
+        title = await generate_conversation_title(user_content, collected)
+        if title:
+            await update_title(conversation_id, title)
+    except Exception:
+        logger.exception("Failed to generate title for conversation %s", conversation_id)
+
+
+@dataclass(frozen=True)
+class _PipelineError:
+    """Queued when stream_chat_response() raises, so event_stream() can tell
+    the client generation actually failed instead of just going quiet. A
+    disconnect-safe background task failing silently (e.g. an LLM request
+    that times out with zero tokens ever generated) would otherwise look
+    identical to a normal, empty-but-successful response on the frontend -
+    no error, no answer, nothing - since [DONE] alone doesn't distinguish
+    a clean finish from one that gave up."""
+
+    message: str
+
+
+async def _run_pipeline(
+    conversation_id: str,
+    workspace_id: str,
+    user_content: str,
+    history: list[Message],
+    llm_provider: str | None,
+    llm_model: str | None,
+    is_first_exchange: bool,
+    queue: asyncio.Queue,
+) -> None:
+    """Runs stream_chat_response() to completion and persists the result,
+    pushing each item onto `queue` as it arrives (None as the end-of-stream
+    sentinel) for whichever SSE connection is currently relaying it, if any.
+
+    Scheduled via asyncio.create_task() (see send_message()) specifically so
+    this keeps running to completion independent of the HTTP connection: a
+    plain `async for ... yield` generator driven directly by StreamingResponse
+    gets left suspended (not cleanly cancelled) the moment a client
+    disconnects mid-stream - Starlette's stream_response() only stops
+    calling the generator forward when the socket write itself raises
+    OSError, it doesn't call aclose() on it - so a disconnect could silently
+    truncate or entirely lose an in-progress answer. Running the pipeline in
+    its own task means a disconnect only stops the relay in event_stream()
+    below; generation and persistence continue regardless, so the full
+    answer is still there the next time the conversation is opened."""
+    collected = ""
+    citations: list[dict] = []
+    used_provider: str | None = None
+    used_model: str | None = None
+    try:
+        async for chunk in stream_chat_response(
+            workspace_id, conversation_id, user_content, history, llm_provider, llm_model
+        ):
+            if isinstance(chunk, ChatResult):
+                citations = [asdict(citation) for citation in chunk.citations]
+                used_provider = chunk.llm_provider
+                used_model = chunk.llm_model
+            elif isinstance(chunk, str):
+                collected += chunk
+            queue.put_nowait(chunk)
+    except httpx.TimeoutException:
+        logger.exception("Failed to generate response for conversation %s (timed out)", conversation_id)
+        queue.put_nowait(
+            _PipelineError(
+                "The model took too long to respond and timed out. This usually means it's genuinely "
+                "slow on this hardware (a large model running on CPU) rather than a real error - trying "
+                "again, or switching to a smaller model, often helps."
+            )
+        )
+    except Exception:
+        logger.exception("Failed to generate response for conversation %s", conversation_id)
+        queue.put_nowait(_PipelineError("Something went wrong generating a response. Please try again."))
+    finally:
+        await _persist_assistant_reply(
+            conversation_id, user_content, is_first_exchange, collected, citations, used_provider, used_model
+        )
+        queue.put_nowait(None)
+
+
 @router.post(
     "/conversations/{conversation_id}/messages",
     summary="Send a message and stream a RAG-generated response (SSE)",
@@ -185,57 +289,47 @@ async def send_message(
     conversation = await get_conversation_for_user(conversation_id, user.id)
     if conversation is None:
         raise ServiceError("Conversation not found", status_code=404)
+    logger.info("JSON Payload received for conversation %s: %s", conversation_id, payload)
 
     history = await get_messages(conversation_id)
     is_first_exchange = conversation.title is None
     await add_message(conversation_id, "user", payload.content)
 
+    queue: asyncio.Queue = asyncio.Queue()
+    asyncio.create_task(
+        _run_pipeline(
+            conversation.id,
+            conversation.workspace_id,
+            payload.content,
+            history,
+            conversation.llm_provider,
+            conversation.llm_model,
+            is_first_exchange,
+            queue,
+        ),
+        name=f"chat-pipeline-{conversation.id}",
+    )
+
     async def event_stream() -> AsyncIterator[str]:
-        collected = ""
-        citations: list[dict] = []
-        used_provider: str | None = None
-        used_model: str | None = None
-        try:
-            async for chunk in stream_chat_response(
-                conversation.workspace_id,
-                conversation.id,
-                payload.content,
-                history,
-                conversation.llm_provider,
-                conversation.llm_model,
-            ):
-                if isinstance(chunk, ChatResult):
-                    # Always the final item yielded by stream_chat_response().
-                    citations = [asdict(citation) for citation in chunk.citations]
-                    used_provider = chunk.llm_provider
-                    used_model = chunk.llm_model
-                    yield f"event: citations\ndata: {json.dumps(citations)}\n\n"
-                    continue
-                collected += chunk
-                yield f"data: {json.dumps(chunk)}\n\n"
-        except Exception:
-            logger.exception("Failed to generate response for conversation %s", conversation_id)
-        finally:
-            if collected:
-                await add_message(
-                    conversation_id,
-                    "assistant",
-                    collected,
-                    citations=citations or None,
-                    llm_provider=used_provider,
-                    llm_model=used_model,
-                )
-                if is_first_exchange:
-                    # Best-effort: a title-generation failure must never break
-                    # the actual chat response.
-                    try:
-                        title = await generate_conversation_title(payload.content, collected)
-                        if title:
-                            await update_title(conversation_id, title)
-                    except Exception:
-                        logger.exception(
-                            "Failed to generate title for conversation %s", conversation_id
-                        )
-            yield "data: [DONE]\n\n"
+        # Purely a relay from here down - _run_pipeline() above owns
+        # generation and persistence and keeps running even if this loop
+        # stops (client disconnect), so nothing here needs its own
+        # try/finally around the persistence concern anymore.
+        while True:
+            chunk = await queue.get()
+            if chunk is None:
+                break
+            if isinstance(chunk, PipelineStage):
+                yield f"event: stage\ndata: {json.dumps({'stage': chunk.stage, 'label': chunk.label})}\n\n"
+                continue
+            if isinstance(chunk, ChatResult):
+                citations = [asdict(citation) for citation in chunk.citations]
+                yield f"event: citations\ndata: {json.dumps(citations)}\n\n"
+                continue
+            if isinstance(chunk, _PipelineError):
+                yield f"event: error\ndata: {json.dumps({'message': chunk.message})}\n\n"
+                continue
+            yield f"data: {json.dumps(chunk)}\n\n"
+        yield "data: [DONE]\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

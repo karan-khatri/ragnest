@@ -86,11 +86,23 @@ class Citation:
 class ChatResult:
     """The final item yielded by stream_chat_response() - citations plus
     which (provider, model) actually generated the answer, so the caller can
-    stamp it onto the assistant's Message row. See docs/DECISIONS.md."""
+    stamp it onto the assistant's Message row."""
 
     citations: list[Citation]
     llm_provider: str
     llm_model: str
+
+
+@dataclass(frozen=True)
+class PipelineStage:
+    """Yielded before a pipeline step starts real work, so the frontend can
+    show what's actually happening during the gap before the first answer
+    token arrives - which can be a genuinely long wait on CPU-only local
+    inference, not just a generic spinner. `stage` is a stable key for the
+    frontend to key off of; `label` is the human-readable text to show."""
+
+    stage: str
+    label: str
 
 
 def _join_raw_chunks(chunks: list[dict[str, object]]) -> str:
@@ -273,7 +285,7 @@ async def stream_chat_response(
     history: list[Message],
     llm_provider: str | None = None,
     llm_model: str | None = None,
-) -> AsyncIterator[str | ChatResult]:
+) -> AsyncIterator[str | ChatResult | PipelineStage]:
     """llm_provider/llm_model override the conversation's answering model
     (see Conversation.llm_provider/llm_model) - omit both to use the
     platform default. Only the final answer-generation call below honors
@@ -295,12 +307,14 @@ async def stream_chat_response(
         [{"role": m.role, "content": m.content} for m in history],
     )
 
+    yield PipelineStage(stage="rewrite", label="Understanding your question…")
     rewrite_result = await _classify_and_rewrite(query, history, runtime)
     top_chunks: list[dict[str, object]] = []
 
     if rewrite_result.intent == Intent.TRANSLATION:
         logger.info("TRANSLATION intent detected - skipping retrieval entirely")
     else:
+        yield PipelineStage(stage="retrieve", label="Searching your documents…")
         logger.info("EMBEDDING request: text=%r", rewrite_result.query)
         query_vector = await (await get_embeddings()).embed(rewrite_result.query)
         logger.info("EMBEDDING result: dim=%d preview=%s", len(query_vector), query_vector[:5])
@@ -316,6 +330,8 @@ async def stream_chat_response(
         )
         logger.info("RETRIEVAL STRATEGY: intent=%s", rewrite_result.intent.value)
         candidates = await strategy.retrieve(ctx)
+
+        yield PipelineStage(stage="rerank", label="Ranking the best matches…")
         reranked = await (await get_reranker()).rerank(rewrite_result.query, candidates)
         top_chunks = await strategy.postprocess(reranked, ctx)
         logger.info(
@@ -328,8 +344,15 @@ async def stream_chat_response(
     citations = _build_citations(top_chunks)
 
     # Compression judges relevance against the user's actual question, not the
-    # retrieval-only rewritten one.
+    # retrieval-only rewritten one. Only worth a stage of its own when it's
+    # actually enabled - disabled, _compress_context() just joins the raw
+    # chunks with no LLM call, fast enough that a progress stage for it would
+    # be noise, not signal.
+    if runtime.enable_context_compression and top_chunks:
+        yield PipelineStage(stage="compress", label="Preparing context…")
     context = await _compress_context(query, top_chunks, runtime)
+
+    yield PipelineStage(stage="generate", label="Generating your answer…")
 
     system_content = (
         _TRANSLATION_SYSTEM_PROMPT
@@ -373,7 +396,7 @@ async def stream_chat_response(
 
 async def generate_conversation_title(query: str, answer: str) -> str:
     """Called once, after a conversation's first exchange, to replace the
-    default placeholder title - see docs/DECISIONS.md."""
+    default placeholder title."""
     messages = [
         {"role": "system", "content": _TITLE_SYSTEM_PROMPT},
         {"role": "user", "content": f"User: {query}\nAssistant: {answer}"},

@@ -13,6 +13,10 @@ RUN pip install --no-cache-dir .
 COPY alembic.ini ./
 COPY alembic/ alembic/
 
+# One-off admin/maintenance scripts, run via `docker compose exec backend
+# python scripts/<name>.py` - not part of the running app itself.
+COPY scripts/ scripts/
+
 EXPOSE 8123
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \

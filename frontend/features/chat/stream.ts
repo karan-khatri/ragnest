@@ -6,17 +6,23 @@ import { queryClient } from "@/lib/query-client"
 
 import type { Citation } from "./api"
 
+export interface PipelineStageEvent {
+  stage: string
+  label: string
+}
+
 interface StreamMessageOptions {
   conversationId: string
   content: string
   onChunk: (chunk: string) => void
+  onStage?: (stage: PipelineStageEvent) => void
   onCitations?: (citations: Citation[]) => void
   onDone: () => void
   onError: (error: Error) => void
   signal?: AbortSignal
 }
 
-type StreamCallbacks = Pick<StreamMessageOptions, "onChunk" | "onCitations" | "onDone">
+type StreamCallbacks = Pick<StreamMessageOptions, "onChunk" | "onStage" | "onCitations" | "onDone" | "onError">
 
 /** Thrown from onopen when the access token was already expired when the stream opened. */
 class ExpiredTokenError extends Error {}
@@ -46,11 +52,32 @@ async function openStream(
       }
     },
     onmessage(event) {
+      if (event.event === "stage") {
+        try {
+          callbacks.onStage?.(JSON.parse(event.data) as PipelineStageEvent)
+        } catch {
+          // Ignore a malformed stage event rather than aborting the whole stream.
+        }
+        return
+      }
       if (event.event === "citations") {
         try {
           callbacks.onCitations?.(JSON.parse(event.data) as Citation[])
         } catch {
           // Ignore malformed citations rather than aborting the whole stream.
+        }
+        return
+      }
+      if (event.event === "error") {
+        // Generation itself failed server-side (e.g. the LLM request timed
+        // out with zero tokens ever produced) - the pipeline still sends
+        // [DONE] right after this, so don't throw here; just surface the
+        // message and let the normal done-handling clean up state below.
+        try {
+          const { message } = JSON.parse(event.data) as { message: string }
+          callbacks.onError(new Error(message))
+        } catch {
+          callbacks.onError(new Error("Something went wrong generating a response."))
         }
         return
       }
@@ -78,9 +105,15 @@ async function openStream(
  * Native EventSource can't send an Authorization header, which this endpoint
  * requires, so this uses fetch-based SSE instead. See frontend/TECHNICAL.md
  * "Streaming chat" for why. The backend's wire format is documented in the
- * root README's "Chat / RAG" section: `data: "<json-encoded-chunk>"` per
- * token, one named `event: citations` line carrying a JSON array right
- * before the end, terminated by a literal `data: [DONE]` (not JSON-encoded).
+ * root README's "Chat / RAG" section: zero or more named `event: stage`
+ * lines (one per pipeline step, before any answer text - see
+ * PipelineStage in services/rag.py for the exact stage keys), then
+ * `data: "<json-encoded-chunk>"` per answer token, an optional named
+ * `event: error` line (generation failed server-side - e.g. an LLM
+ * request that timed out with zero tokens produced) carrying
+ * `{message}`, one named `event: citations` line carrying a JSON array
+ * right before the end, terminated by a literal `data: [DONE]` (not
+ * JSON-encoded) - sent even after an error, so onDone always still runs.
  *
  * This bypasses the openapi-fetch client entirely, so it can't reuse that
  * client's 401-refresh-and-retry middleware (lib/api/client.ts). A stream
@@ -92,12 +125,13 @@ export async function streamMessage({
   conversationId,
   content,
   onChunk,
+  onStage,
   onCitations,
   onDone,
   onError,
   signal,
 }: StreamMessageOptions): Promise<void> {
-  const callbacks: StreamCallbacks = { onChunk, onCitations, onDone }
+  const callbacks: StreamCallbacks = { onChunk, onStage, onCitations, onDone, onError }
   try {
     const token = useAuthStore.getState().accessToken
     try {

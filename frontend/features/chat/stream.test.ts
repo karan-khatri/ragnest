@@ -88,6 +88,37 @@ describe("streamMessage", () => {
     vi.unstubAllGlobals()
   })
 
+  it("routes named stage events to onStage, in order, separately from text chunks and citations", async () => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        `event: stage\ndata: ${JSON.stringify({ stage: "rewrite", label: "Understanding your question…" })}`,
+        `event: stage\ndata: ${JSON.stringify({ stage: "retrieve", label: "Searching your documents…" })}`,
+        `data: ${JSON.stringify("The answer")}`,
+        "data: [DONE]",
+      ]),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const stages: string[] = []
+    const chunks: string[] = []
+
+    await streamMessage({
+      conversationId: "conv-1",
+      content: "hi",
+      onStage: (stage) => stages.push(stage.stage),
+      onChunk: (chunk) => chunks.push(chunk),
+      onDone: () => {},
+      onError: (err) => {
+        throw err
+      },
+    })
+
+    expect(stages).toEqual(["rewrite", "retrieve"])
+    expect(chunks).toEqual(["The answer"])
+
+    vi.unstubAllGlobals()
+  })
+
   it("reports a failed connection via onError", async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 500 }))
     vi.stubGlobal("fetch", fetchMock)
