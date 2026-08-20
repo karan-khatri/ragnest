@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -7,13 +8,37 @@ import pytest
 
 import app.services.embeddings as embeddings_module
 from app.services.embeddings import EmbeddingError, get_embeddings
+from app.services.embeddings.base import EmbeddingProvider
 from app.services.embeddings.ollama import OllamaEmbeddings
 from app.services.embeddings.sentence_transformer import SentenceTransformerEmbeddings
+from app.services.llm_calls import LoggingEmbeddingProvider
+from app.services.llm_calls import _background_tasks as _llm_call_background_tasks
 
 
 def _reset_cache() -> None:
     embeddings_module._cached_key = None
     embeddings_module._cached_instance = None
+
+
+async def _flush_background_tasks() -> None:
+    """LoggingEmbeddingProvider logs via fire-and-forget asyncio.create_task()
+    - tests need this to deterministically wait for the write to land instead
+    of guessing with a bare asyncio.sleep(0)."""
+    pending = list(_llm_call_background_tasks)
+    if pending:
+        await asyncio.gather(*pending)
+
+
+class _FakeEmbeddingProvider(EmbeddingProvider):
+    def __init__(self, vector: list[float] | None = None, error: Exception | None = None) -> None:
+        self._vector = vector
+        self._error = error
+
+    async def embed(self, text: str) -> list[float]:
+        if self._error is not None:
+            raise self._error
+        assert self._vector is not None
+        return self._vector
 
 
 async def test_embed_returns_vector_on_success() -> None:
@@ -62,7 +87,8 @@ async def test_get_embeddings_returns_ollama_for_default_setting() -> None:
     with patch("app.services.embeddings.get_runtime_settings", return_value=fake_settings):
         provider = await get_embeddings()
 
-    assert isinstance(provider, OllamaEmbeddings)
+    assert isinstance(provider, LoggingEmbeddingProvider)
+    assert isinstance(provider.inner, OllamaEmbeddings)
     _reset_cache()
 
 
@@ -79,7 +105,8 @@ async def test_get_embeddings_returns_sentence_transformers_when_configured() ->
     ):
         provider = await get_embeddings()
 
-    assert isinstance(provider, SentenceTransformerEmbeddings)
+    assert isinstance(provider, LoggingEmbeddingProvider)
+    assert isinstance(provider.inner, SentenceTransformerEmbeddings)
     _reset_cache()
 
 
@@ -130,3 +157,46 @@ async def test_get_embeddings_closes_the_outgoing_instance_on_a_config_change() 
     assert second is not first
     first.close.assert_awaited_once()
     _reset_cache()
+
+
+async def test_logging_embedding_provider_passes_the_vector_through_unchanged(test_db: None) -> None:
+    inner = _FakeEmbeddingProvider(vector=[0.1, 0.2, 0.3])
+    provider = LoggingEmbeddingProvider(inner, "ollama", "mxbai-embed-large")
+
+    vector = await provider.embed("hello world")
+
+    assert vector == [0.1, 0.2, 0.3]
+
+
+async def test_logging_embedding_provider_records_a_successful_call(test_db: None) -> None:
+    inner = _FakeEmbeddingProvider(vector=[0.1, 0.2])
+    provider = LoggingEmbeddingProvider(inner, "ollama", "mxbai-embed-large")
+
+    await provider.embed("hello world")
+    await _flush_background_tasks()
+
+    from app.services.llm_calls import list_llm_calls
+
+    calls = await list_llm_calls(call_type="embedding")
+    assert len(calls) == 1
+    assert calls[0].provider == "ollama"
+    assert calls[0].model == "mxbai-embed-large"
+    assert calls[0].prompt_text == "hello world"
+    assert calls[0].success is True
+    assert calls[0].cost_usd == 0.0
+
+
+async def test_logging_embedding_provider_records_a_failed_call_and_still_raises(test_db: None) -> None:
+    inner = _FakeEmbeddingProvider(error=RuntimeError("connection refused"))
+    provider = LoggingEmbeddingProvider(inner, "ollama", "mxbai-embed-large")
+
+    with pytest.raises(RuntimeError, match="connection refused"):
+        await provider.embed("hello world")
+    await _flush_background_tasks()
+
+    from app.services.llm_calls import list_llm_calls
+
+    calls = await list_llm_calls(call_type="embedding")
+    assert len(calls) == 1
+    assert calls[0].success is False
+    assert calls[0].error_message == "connection refused"

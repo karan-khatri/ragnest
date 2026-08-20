@@ -46,6 +46,14 @@ def get_llm_provider(provider: str | None = None, model: str | None = None) -> L
     base_url/secret to resolve for it - it always uses this project's global
     env-configured default for that provider (same as before per-provider
     base_url/secret_env_var existed)."""
+    # Deferred: llm_calls imports app.services.llm.base (a submodule of this
+    # package), which forces this __init__.py to run first - an import at
+    # module level here would try to import llm_calls before it's finished
+    # initializing, a genuine circular import. Deferring to call time breaks
+    # it, since by the time get_llm_provider() is actually called, both
+    # modules have long since finished loading.
+    from app.services.llm_calls import LoggingLLMProvider
+
     global _cached_key, _cached_instance
     settings = get_runtime_settings()
     is_override = provider is not None or model is not None
@@ -56,11 +64,17 @@ def get_llm_provider(provider: str | None = None, model: str | None = None) -> L
     key = (resolved_provider, resolved_model, base_url, api_key)
     if key != _cached_key:
         if resolved_provider == "ollama":
-            _cached_instance = OllamaProvider(resolved_model, base_url=base_url)
+            raw_instance: LLMProvider = OllamaProvider(resolved_model, base_url=base_url)
         elif resolved_provider == "grok":
-            _cached_instance = GrokProvider(resolved_model, base_url=base_url, api_key=api_key)
+            raw_instance = GrokProvider(resolved_model, base_url=base_url, api_key=api_key)
         else:
             raise ValueError(f"Unsupported LLM provider: {resolved_provider}")
+        # Wrapped once here, the only place a provider is ever constructed -
+        # every call site (query rewrite, compression, final generation,
+        # title generation, multi-query variants) gets logged to llm_calls
+        # for free, with no changes to any of them. See LoggingLLMProvider's
+        # own docstring (services/llm_calls.py) for why.
+        _cached_instance = LoggingLLMProvider(raw_instance, resolved_provider, resolved_model)
         _cached_key = key
     assert _cached_instance is not None
     return _cached_instance

@@ -36,6 +36,25 @@ class RoleChangeAuditResponse(BaseModel):
     created_at: datetime
 
 
+class LLMCallResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    call_type: str
+    provider: str
+    model: str
+    prompt_text: str | None
+    response_text: str | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    total_tokens: int | None
+    latency_ms: int
+    cost_usd: float | None
+    success: bool
+    error_message: str | None
+    created_at: datetime
+
+
 class AdminWorkspaceResponse(BaseModel):
     id: str
     name: str

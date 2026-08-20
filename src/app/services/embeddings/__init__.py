@@ -25,6 +25,11 @@ async def get_embeddings() -> EmbeddingProvider:
     real model from disk, and this used to run synchronously on whichever
     request happened to call it first, stalling every other concurrent
     request for the duration."""
+    # Deferred: llm_calls imports app.services.embeddings.base (a submodule
+    # of this package), which forces this __init__.py to run first - same
+    # circular-import reasoning as get_llm_provider() (services/llm/__init__.py).
+    from app.services.llm_calls import LoggingEmbeddingProvider
+
     global _cached_key, _cached_instance
     settings = get_runtime_settings()
     key = (settings.embedding_provider, settings.embedding_model, settings.embedding_base_url)
@@ -32,15 +37,23 @@ async def get_embeddings() -> EmbeddingProvider:
     if key != _cached_key:
         previous_instance = _cached_instance
         if settings.embedding_provider == "ollama":
-            _cached_instance = await asyncio.to_thread(
+            raw_instance: EmbeddingProvider = await asyncio.to_thread(
                 OllamaEmbeddings, settings.embedding_model, settings.embedding_base_url
             )
         elif settings.embedding_provider == "sentence_transformers":
-            _cached_instance = await asyncio.to_thread(
+            raw_instance = await asyncio.to_thread(
                 SentenceTransformerEmbeddings, settings.embedding_model
             )
         else:
             raise ValueError(f"Unsupported embedding provider: {settings.embedding_provider}")
+        # Wrapped once here, the only place a provider is ever constructed -
+        # every embed() call site (query embedding, multi-query variants,
+        # comparison entities, document ingestion, semantic chunking) gets
+        # logged to llm_calls for free. See LoggingEmbeddingProvider's own
+        # docstring (services/llm_calls.py) for why.
+        _cached_instance = LoggingEmbeddingProvider(
+            raw_instance, settings.embedding_provider, settings.embedding_model
+        )
         _cached_key = key
         if previous_instance is not None:
             # Otherwise OllamaEmbeddings' open httpx.AsyncClient (a

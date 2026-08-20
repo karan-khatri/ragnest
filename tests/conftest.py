@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.db.models  # noqa: F401 - registers User/Document with Base.metadata
+import app.services.llm_calls as llm_calls_module
 import app.services.reindex as reindex_module
 from app.core.rate_limit import limiter
 from app.db.base import Base
@@ -49,6 +51,7 @@ async def test_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
     monkeypatch.setattr("app.services.rag_settings.async_session_factory", session_factory)
     monkeypatch.setattr("app.services.permissions.async_session_factory", session_factory)
     monkeypatch.setattr("app.services.refresh_tokens.async_session_factory", session_factory)
+    monkeypatch.setattr("app.services.llm_calls.async_session_factory", session_factory)
 
     # create_workspace()/add_member() look up seeded role ids immediately -
     # the real app does this once via _bootstrap_infra(), tests need it too.
@@ -61,5 +64,18 @@ async def test_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
     await load_runtime_settings()
 
     yield
+
+    # LoggingLLMProvider/LoggingEmbeddingProvider log fire-and-forget via
+    # asyncio.create_task() - in production that's fine (the event loop
+    # outlives every request), but pytest-asyncio tears down a fresh loop
+    # per test, so any write still in flight when this fixture's engine
+    # disposes races the loop closing: the write's aiosqlite worker thread
+    # then tries to call back into an already-closed loop, surfacing as a
+    # bewildering "Event loop is closed" failure on some *later*,
+    # unrelated test. Draining every pending task here, before dispose,
+    # keeps each test's writes confined to its own still-open loop.
+    pending = [task for task in llm_calls_module._background_tasks if not task.done()]
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
     await engine.dispose()

@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 import httpx
 
 from app.core.config import get_settings
-from app.services.llm.base import LLMProvider
+from app.services.llm.base import LLMProvider, TokenUsage
 
 
 class OllamaProvider(LLMProvider):
@@ -24,6 +24,7 @@ class OllamaProvider(LLMProvider):
         temperature: float,
         top_p: float,
         max_tokens: int | None,
+        usage: TokenUsage | None = None,
     ) -> AsyncIterator[str]:
         options: dict[str, float | int] = {"temperature": temperature, "top_p": top_p}
         if max_tokens is not None:
@@ -47,6 +48,9 @@ class OllamaProvider(LLMProvider):
                 if content:
                     yield content
                 if chunk.get("done"):
+                    if usage is not None:
+                        usage.prompt_tokens = chunk.get("prompt_eval_count")
+                        usage.completion_tokens = chunk.get("eval_count")
                     break
 
     async def close(self) -> None:

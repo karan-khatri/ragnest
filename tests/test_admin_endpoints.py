@@ -618,3 +618,38 @@ async def test_admin_can_toggle_a_permission_on_a_seeded_role() -> None:
     roles_after_revoke = client.get("/api/v1/admin/roles", headers=headers).json()["data"]
     member_role = next(r for r in roles_after_revoke if r["id"] == member_role_id)
     assert "workspace.documents.delete" not in member_role["permissions"]
+
+
+async def test_normal_user_cannot_list_llm_calls() -> None:
+    client = TestClient(app)
+    token = _register_and_login(client, "normal-llm-calls-user@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert client.get("/api/v1/admin/llm-calls", headers=headers).status_code == 403
+
+
+async def test_admin_can_list_llm_calls() -> None:
+    from app.services.llm_calls import record_llm_call
+
+    await record_llm_call(
+        call_type="llm",
+        provider="ollama",
+        model="llama3.2",
+        prompt_text="hello",
+        response_text="hi there",
+        prompt_tokens=3,
+        completion_tokens=2,
+        latency_ms=42,
+        success=True,
+        error_message=None,
+    )
+
+    client = TestClient(app)
+    admin_token = _register_and_login(client, "admin-llm-calls@example.com")
+    await _promote_to_admin("admin-llm-calls@example.com")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    response = client.get("/api/v1/admin/llm-calls", headers=headers)
+    assert response.status_code == 200
+    entries = response.json()["data"]
+    assert any(entry["provider"] == "ollama" and entry["model"] == "llama3.2" for entry in entries)

@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 import httpx
 
 from app.core.config import get_settings
-from app.services.llm.base import LLMProvider
+from app.services.llm.base import LLMProvider, TokenUsage
 
 
 class GrokProvider(LLMProvider):
@@ -28,6 +28,7 @@ class GrokProvider(LLMProvider):
         temperature: float,
         top_p: float,
         max_tokens: int | None,
+        usage: TokenUsage | None = None,
     ) -> AsyncIterator[str]:
         body: dict[str, object] = {
             "model": self._model,
@@ -35,6 +36,10 @@ class GrokProvider(LLMProvider):
             "stream": True,
             "temperature": temperature,
             "top_p": top_p,
+            # Without this, the final SSE chunk carries no usage field at
+            # all (OpenAI-compatible streaming semantics) - opting in is the
+            # only way stream_generate() can ever report real token counts.
+            "stream_options": {"include_usage": True},
         }
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
@@ -47,9 +52,18 @@ class GrokProvider(LLMProvider):
                 if payload == "[DONE]":
                     break
                 chunk = json.loads(payload)
-                content = chunk["choices"][0]["delta"].get("content")
-                if content:
-                    yield content
+                # The final chunk (once stream_options.include_usage is set)
+                # carries usage with an empty choices list - guard the index
+                # access rather than assuming every chunk has a choice.
+                choices = chunk.get("choices") or []
+                if choices:
+                    content = choices[0]["delta"].get("content")
+                    if content:
+                        yield content
+                chunk_usage = chunk.get("usage")
+                if usage is not None and chunk_usage:
+                    usage.prompt_tokens = chunk_usage.get("prompt_tokens")
+                    usage.completion_tokens = chunk_usage.get("completion_tokens")
 
     async def close(self) -> None:
         await self._client.aclose()

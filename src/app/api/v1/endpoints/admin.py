@@ -12,6 +12,7 @@ from app.schemas.admin import (
     CreateModelProviderRequest,
     CreatePromptTemplateRequest,
     CreateRoleRequest,
+    LLMCallResponse,
     ModelProviderResponse,
     PermissionResponse,
     PromptTemplateResponse,
@@ -27,6 +28,7 @@ from app.schemas.admin import (
     UpdateUserRoleRequest,
 )
 from app.schemas.response import APIResponse
+from app.services.llm_calls import list_llm_calls
 from app.services.permissions import (
     PLATFORM_RAG_SETTINGS_MANAGE,
     PLATFORM_ROLES_MANAGE,
@@ -405,6 +407,25 @@ async def get_audit_log(
     return success_response(
         data=[RoleChangeAuditResponse.model_validate(e) for e in entries],
         message="Audit log retrieved",
+    )
+
+
+@router.get(
+    "/llm-calls",
+    response_model=APIResponse[list[LLMCallResponse]],
+    summary="List recent LLM/embedding call records (requires platform.rag_settings.manage)",
+)
+async def get_llm_calls(
+    limit: int = 200,
+    provider: str | None = None,
+    model: str | None = None,
+    call_type: str | None = None,
+    _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
+) -> APIResponse[list[LLMCallResponse]]:
+    calls = await list_llm_calls(limit=limit, provider=provider, model=model, call_type=call_type)
+    return success_response(
+        data=[LLMCallResponse.model_validate(c) for c in calls],
+        message="LLM calls retrieved",
     )
 
 
