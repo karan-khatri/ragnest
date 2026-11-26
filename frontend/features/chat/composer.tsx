@@ -52,13 +52,13 @@ export function Composer({ onSend, disabled, conversationId }: ComposerProps) {
   }
 
   return (
-    <div className="border-t border-border bg-background px-4 py-4">
+    <div className="bg-gradient-to-t from-background from-70% to-transparent px-4 pt-2 pb-5">
       {conversationId ? <ConversationDocumentChips conversationId={conversationId} /> : null}
       <div className="mx-auto mb-2 flex w-full max-w-3xl justify-end px-1">
         {conversationId ? <ModelPicker conversationId={conversationId} disabled={disabled} /> : null}
       </div>
       <form
-        className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-xl border border-border bg-card p-2.5 focus-within:border-ring/60"
+        className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-3xl border border-border bg-card p-2.5 shadow-[0_1px_2px_oklch(0.2_0.03_250/0.05),0_8px_24px_-8px_oklch(0.2_0.03_250/0.12)] transition-shadow focus-within:border-primary/50 focus-within:ring-3 focus-within:ring-ring/20"
         onSubmit={(e) => {
           e.preventDefault()
           submit()
@@ -77,15 +77,15 @@ export function Composer({ onSend, disabled, conversationId }: ComposerProps) {
             autoResize()
           }}
           onKeyDown={handleKeyDown}
-          placeholder="Ask about your documents..."
-          className="max-h-[200px] min-h-[24px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
+          placeholder="Ask a question about your documents"
+          className="max-h-[200px] min-h-[24px] flex-1 resize-none bg-transparent px-2 py-2 text-[15px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
         />
         <Button
           type="submit"
           size="icon"
           disabled={isEmpty || disabled}
           aria-label="Send message"
-          className="disabled:bg-secondary disabled:text-muted-foreground"
+          className="size-9 rounded-full disabled:bg-secondary disabled:text-muted-foreground"
         >
           {disabled ? (
             <Loader2 className="animate-spin" aria-hidden="true" />
@@ -94,9 +94,8 @@ export function Composer({ onSend, disabled, conversationId }: ComposerProps) {
           )}
         </Button>
       </form>
-      <p className="mx-auto mt-2 max-w-3xl px-1 text-center text-xs text-muted-foreground/70">
-        RagNest answers are grounded in your uploaded documents
-        {conversationId ? " and any files attached to this chat" : ""}.
+      <p className="mx-auto mt-2.5 max-w-3xl px-1 text-center text-xs text-muted-foreground/70">
+        Answers cite the pages they came from. Check the source before you rely on it.
       </p>
     </div>
   )

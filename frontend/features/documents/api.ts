@@ -62,7 +62,7 @@ export function usePresignUploads() {
       fileNames: string[]
     }): Promise<PresignedUpload[]> => {
       const response = await api.POST("/api/v1/pdfs/presign", {
-        body: { workspace_id: workspaceId, file_names: fileNames },
+        body: { workspace_id: workspaceId, file_names: fileNames, parser: "pymupdf" },
       })
       return unwrap(response, "Could not start upload")
     },
@@ -74,7 +74,7 @@ export function usePresignConversationUploads(conversationId: string) {
     mutationFn: async (fileNames: string[]): Promise<PresignedUpload[]> => {
       const response = await api.POST("/api/v1/conversations/{conversation_id}/pdfs/presign", {
         params: { path: { conversation_id: conversationId } },
-        body: { file_names: fileNames },
+        body: { file_names: fileNames, parser: "pymupdf" },
       })
       return unwrap(response, "Could not start upload")
     },

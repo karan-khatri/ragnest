@@ -228,6 +228,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pdfs/{document_id}/parsed/presign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Get a presigned upload URL for a Docling document's parsed JSON (zip)
+         * @description The offline (Colab) Docling run produces a zip of part_*.json files;
+         *     uploading it to parsed/<document_id>/parts.zip triggers ingestion through
+         *     the same S3 -> SQS -> worker path as the PDF. Only the uploader, or
+         *     someone who may delete the workspace's documents, can supply it - the
+         *     parsed text becomes what the document's answers are built from.
+         */
+        post: operations["presign_parsed_upload_api_v1_pdfs__document_id__parsed_presign_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/pdfs": {
         parameters: {
             query?: never;
@@ -543,6 +567,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/llm-calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent LLM/embedding call records (requires platform.rag_settings.manage) */
+        get: operations["get_llm_calls_api_v1_admin_llm_calls_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/permissions": {
         parameters: {
             query?: never;
@@ -762,6 +803,24 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** APIResponse[PresignedUpload] */
+        APIResponse_PresignedUpload_: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            data?: components["schemas"]["PresignedUpload"] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /** APIResponse[PromptTemplateResponse] */
         APIResponse_PromptTemplateResponse_: {
             /** Success */
@@ -935,6 +994,25 @@ export interface components {
             message: string;
             /** Data */
             data?: components["schemas"]["DocumentStatus"][] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[list[LLMCallResponse]] */
+        APIResponse_list_LLMCallResponse__: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Data */
+            data?: components["schemas"]["LLMCallResponse"][] | null;
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
@@ -1198,6 +1276,10 @@ export interface components {
             section: string | null;
             /** Score */
             score: number;
+            /** Url */
+            url?: string | null;
+            /** Page Label */
+            page_label?: string | null;
         };
         /** ConversationDetail */
         ConversationDetail: {
@@ -1232,6 +1314,12 @@ export interface components {
         ConversationPresignRequest: {
             /** File Names */
             file_names: string[];
+            /**
+             * Parser
+             * @default pymupdf
+             * @enum {string}
+             */
+            parser: "pymupdf" | "docling";
         };
         /** ConversationResponse */
         ConversationResponse: {
@@ -1326,6 +1414,11 @@ export interface components {
             original_filename: string;
             /** Status */
             status: string;
+            /**
+             * Parser
+             * @default pymupdf
+             */
+            parser: string;
             /** Error Message */
             error_message?: string | null;
             /** Chunk Count */
@@ -1350,6 +1443,40 @@ export interface components {
         HealthResponse: {
             /** Status */
             status: string;
+        };
+        /** LLMCallResponse */
+        LLMCallResponse: {
+            /** Id */
+            id: string;
+            /** Call Type */
+            call_type: string;
+            /** Provider */
+            provider: string;
+            /** Model */
+            model: string;
+            /** Prompt Text */
+            prompt_text: string | null;
+            /** Response Text */
+            response_text: string | null;
+            /** Prompt Tokens */
+            prompt_tokens: number | null;
+            /** Completion Tokens */
+            completion_tokens: number | null;
+            /** Total Tokens */
+            total_tokens: number | null;
+            /** Latency Ms */
+            latency_ms: number;
+            /** Cost Usd */
+            cost_usd: number | null;
+            /** Success */
+            success: boolean;
+            /** Error Message */
+            error_message: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** LLMModelOption */
         LLMModelOption: {
@@ -1439,6 +1566,12 @@ export interface components {
             workspace_id: string;
             /** File Names */
             file_names: string[];
+            /**
+             * Parser
+             * @default pymupdf
+             * @enum {string}
+             */
+            parser: "pymupdf" | "docling";
         };
         /** PresignedUpload */
         PresignedUpload: {
@@ -2334,6 +2467,37 @@ export interface operations {
             };
         };
     };
+    presign_parsed_upload_api_v1_pdfs__document_id__parsed_presign_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_PresignedUpload_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_pdfs_api_v1_pdfs_get: {
         parameters: {
             query: {
@@ -3112,6 +3276,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["APIResponse_list_RoleChangeAuditResponse__"];
+                };
+            };
+        };
+    };
+    get_llm_calls_api_v1_admin_llm_calls_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                provider?: string | null;
+                model?: string | null;
+                call_type?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_list_LLMCallResponse__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -21,6 +21,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { Wordmark } from "@/components/brand/logo"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
@@ -73,11 +74,8 @@ export function Sidebar() {
   return (
     <aside className="flex h-svh w-[260px] shrink-0 flex-col border-r border-border bg-sidebar">
       <div className="flex h-14 items-center px-5">
-        <Link href="/chat" className="flex items-center gap-2 text-sidebar-foreground">
-          <span className="flex size-6 items-center justify-center rounded-md bg-primary text-primary-foreground">
-            <MessageSquare className="size-3.5" aria-hidden="true" />
-          </span>
-          <span className="text-[15px] font-semibold tracking-tight">RagNest</span>
+        <Link href="/chat" className="flex items-center gap-2.5 text-sidebar-foreground">
+          <Wordmark />
         </Link>
       </div>
 
@@ -87,7 +85,7 @@ export function Sidebar() {
         <Button
           onClick={handleNewConversation}
           disabled={!activeWorkspaceId}
-          className="h-9 w-full justify-start gap-2 px-3"
+          className="h-10 w-full justify-start gap-2 rounded-xl px-3"
         >
           <Plus className="size-4" aria-hidden="true" />
           New conversation
@@ -123,7 +121,7 @@ export function Sidebar() {
                   aria-current={active ? "page" : undefined}
                   className={
                     active
-                      ? "flex h-9 items-center gap-2.5 rounded-lg bg-sidebar-accent px-3 text-sm font-medium text-sidebar-accent-foreground"
+                      ? "flex h-9 items-center gap-2.5 rounded-lg bg-sidebar-accent px-3 text-sm font-medium text-sidebar-accent-foreground shadow-xs"
                       : "flex h-9 items-center gap-2.5 rounded-lg px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
                   }
                 >
@@ -137,8 +135,8 @@ export function Sidebar() {
       </nav>
 
       <div className="flex-1 overflow-y-auto px-3 py-4">
-        <p className="px-3 pb-2 text-xs font-medium tracking-wider text-muted-foreground/70 uppercase">
-          Recent
+        <p className="px-3 pb-2 text-xs font-medium text-muted-foreground/70">
+          Recent conversations
         </p>
         {isLoading ? (
           <div className="flex flex-col gap-2 px-3">
