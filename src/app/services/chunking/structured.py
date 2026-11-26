@@ -328,7 +328,7 @@ def build_structured_chunks(elements: list[Element]) -> list[Chunk]:
     cleaner = _CodeCleaner()
     rows = _join_code_items(elements, cleaner)
     chunks: list[Chunk] = []
-    for key, items in _group_sections(rows):
+    for section_number, (key, items) in enumerate(_group_sections(rows)):
         for raw in _chunk_section(key, items):
             crumb = raw["breadcrumb"]
             chunks.append(
@@ -339,6 +339,7 @@ def build_structured_chunks(elements: list[Element]) -> list[Chunk]:
                     embed_text=(crumb + "\n\n" + raw["text"]) if crumb else None,
                     page_end=raw["page_end"],
                     kind=raw["type"],
+                    parent_key=f"s{section_number:04d}",
                 )
             )
     logger.info(

@@ -13,6 +13,17 @@ from app.core.logging import get_rag_pipeline_logger
 
 logger = get_rag_pipeline_logger()
 
+_RETURN_PROPERTIES = [
+    "document_id",
+    "text",
+    "filename",
+    "chunk_index",
+    "page",
+    "section",
+    "page_label",
+    "parent_key",
+]
+
 
 def _parse_http_url(url: str) -> tuple[str, int]:
     parsed = urlparse(url)
@@ -44,6 +55,8 @@ class WeaviateStore:
             Property(name="filename", data_type=DataType.TEXT),
             Property(name="page", data_type=DataType.INT),
             Property(name="section", data_type=DataType.TEXT),
+            Property(name="page_label", data_type=DataType.TEXT),
+            Property(name="parent_key", data_type=DataType.TEXT),
         ]
         if not self._client.collections.exists(self._collection_name):
             self._client.collections.create(
@@ -93,12 +106,17 @@ class WeaviateStore:
         vectors: list[list[float]],
         pages: list[int],
         sections: list[str | None],
+        page_labels: list[str | None] | None = None,
+        parent_keys: list[str | None] | None = None,
     ) -> None:
+        labels = page_labels or [None] * len(chunks)
+        parents = parent_keys or [None] * len(chunks)
+
         def _upsert() -> None:
             collection = self._client.collections.get(self._collection_name)
             with collection.batch.dynamic() as batch:
-                for index, (chunk, vector, page, section) in enumerate(
-                    zip(chunks, vectors, pages, sections, strict=True)
+                for index, (chunk, vector, page, section, label, parent) in enumerate(
+                    zip(chunks, vectors, pages, sections, labels, parents, strict=True)
                 ):
                     batch.add_object(
                         properties={
@@ -111,6 +129,8 @@ class WeaviateStore:
                             "filename": filename,
                             "page": page,
                             "section": section,
+                            "page_label": label,
+                            "parent_key": parent,
                         },
                         vector=vector,
                     )
@@ -145,13 +165,30 @@ class WeaviateStore:
             response = collection.query.fetch_objects(
                 filters=Filter.by_property("document_id").equal(document_id)
                 & Filter.by_property("chunk_index").contains_any(chunk_indices),
-                return_properties=["document_id", "text", "filename", "chunk_index", "page", "section"],
+                return_properties=_RETURN_PROPERTIES,
             )
             return [{**obj.properties, "id": str(obj.uuid)} for obj in response.objects]
 
         results = await asyncio.to_thread(_fetch)
         logger.info("FETCH BY INDEX returned %d result(s)", len(results))
         return results
+
+    async def fetch_chunks_by_parent(self, document_id: str, parent_key: str) -> list[dict[str, object]]:
+        """Every chunk of one section of a document, in reading order - used to
+        widen a matched chunk to its whole section for the answering prompt."""
+
+        def _fetch() -> list[dict[str, object]]:
+            collection = self._client.collections.get(self._collection_name)
+            response = collection.query.fetch_objects(
+                filters=Filter.by_property("document_id").equal(document_id)
+                & Filter.by_property("parent_key").equal(parent_key),
+                return_properties=_RETURN_PROPERTIES,
+                limit=200,
+            )
+            items = [{**obj.properties, "id": str(obj.uuid)} for obj in response.objects]
+            return sorted(items, key=lambda item: int(item.get("chunk_index") or 0))
+
+        return await asyncio.to_thread(_fetch)
 
     async def delete_chunks_for_document(self, document_id: str) -> None:
         """Purges every chunk belonging to a document - called by
@@ -199,7 +236,7 @@ class WeaviateStore:
                 near_vector=query_vector,
                 limit=top_k,
                 filters=self._scope_filter(workspace_id, conversation_id),
-                return_properties=["document_id", "text", "filename", "chunk_index", "page", "section"],
+                return_properties=_RETURN_PROPERTIES,
                 return_metadata=MetadataQuery(distance=True),
             )
             return [
@@ -244,7 +281,7 @@ class WeaviateStore:
                 query=query_text,
                 limit=top_k,
                 filters=self._scope_filter(workspace_id, conversation_id),
-                return_properties=["document_id", "text", "filename", "chunk_index", "page", "section"],
+                return_properties=_RETURN_PROPERTIES,
                 return_metadata=MetadataQuery(score=True),
             )
             return [

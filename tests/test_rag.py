@@ -381,3 +381,60 @@ async def test_generate_conversation_title_hard_caps_length_with_no_sentence_bre
 
     assert len(title) == 120
     assert title.endswith("…")
+
+
+def test_join_section_drops_the_overlap_paragraph_between_chunks() -> None:
+    from app.services.rag import _join_section
+
+    chunks = [
+        {"text": "one\n\ntwo\n\nthree"},
+        {"text": "three\n\nfour"},
+    ]
+    assert _join_section(chunks) == "one\n\ntwo\n\nthree\n\nfour"
+
+
+async def test_expand_to_sections_widens_once_per_section_and_skips_plain_chunks() -> None:
+    from app.services.rag import _expand_to_sections
+
+    store = MagicMock()
+    store.fetch_chunks_by_parent = AsyncMock(
+        return_value=[{"text": "intro", "chunk_index": 0}, {"text": "details", "chunk_index": 1}]
+    )
+    top = [
+        {"id": "1", "document_id": "d", "parent_key": "s1", "text": "details", "score": 0.9},
+        {"id": "2", "document_id": "d", "parent_key": "s1", "text": "intro", "score": 0.8},  # same section
+        {"id": "3", "document_id": "d", "text": "legacy chunk"},  # no parent_key
+    ]
+    with patch("app.services.rag.get_vector_store", return_value=store):
+        result = await _expand_to_sections(top)
+
+    assert [c["id"] for c in result] == ["1", "3"]
+    assert result[0]["text"] == "intro\n\ndetails"
+    assert result[0]["score"] == 0.9  # still the best chunk's metadata
+    store.fetch_chunks_by_parent.assert_awaited_once_with("d", "s1")
+
+
+async def test_expand_to_sections_keeps_the_chunk_when_the_section_is_too_large_or_fetch_fails() -> None:
+    from app.services.rag import _expand_to_sections
+
+    big = MagicMock()
+    big.fetch_chunks_by_parent = AsyncMock(return_value=[{"text": "x" * 7000, "chunk_index": 0}])
+    chunk = {"id": "1", "document_id": "d", "parent_key": "s1", "text": "small"}
+    with patch("app.services.rag.get_vector_store", return_value=big):
+        assert (await _expand_to_sections([chunk]))[0]["text"] == "small"
+
+    broken = MagicMock()
+    broken.fetch_chunks_by_parent = AsyncMock(side_effect=RuntimeError("weaviate down"))
+    with patch("app.services.rag.get_vector_store", return_value=broken):
+        assert (await _expand_to_sections([chunk]))[0]["text"] == "small"
+
+
+def test_citation_carries_the_printed_page_label() -> None:
+    from app.services.rag import _build_citations, citation_to_dict
+
+    [citation] = _build_citations(
+        [{"filename": "book.pdf", "page": 238, "page_label": "219", "section": "S", "score": 0.5}]
+    )
+    assert citation_to_dict(citation)["page_label"] == "219"
+    [plain] = _build_citations([{"filename": "a.pdf", "page": 1, "section": None, "score": 0.1}])
+    assert "page_label" not in citation_to_dict(plain)

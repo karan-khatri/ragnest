@@ -10,7 +10,7 @@ from app.services.chunking.structured import build_structured_chunks
 from app.services.documents import update_status
 from app.services.embeddings import EmbeddingError, EmbeddingProvider, get_embeddings
 from app.services.parsing.docling_elements import build_elements, load_docling_parts, read_outline
-from app.services.pdf_extraction import extract_pages
+from app.services.pdf_extraction import extract_pages, page_labels
 from app.services.rag_settings import get_runtime_settings
 from app.services.vector_store import get_vector_store
 
@@ -82,7 +82,7 @@ async def ingest_document(document: Document, pdf_bytes: bytes) -> None:
     chunks = await get_chunker().chunk(pages)
     if not chunks:
         raise ValueError("No extractable text found in PDF")
-    await _embed_and_store(document, chunks)
+    await _embed_and_store(document, chunks, await asyncio.to_thread(page_labels, pdf_bytes))
 
 
 async def ingest_parsed_document(document: Document, pdf_bytes: bytes, parsed_bytes: bytes) -> None:
@@ -99,10 +99,12 @@ async def ingest_parsed_document(document: Document, pdf_bytes: bytes, parsed_by
     chunks = await asyncio.to_thread(_build)
     if not chunks:
         raise ValueError("No chunks could be built from the parsed document")
-    await _embed_and_store(document, chunks)
+    await _embed_and_store(document, chunks, await asyncio.to_thread(page_labels, pdf_bytes))
 
 
-async def _embed_and_store(document: Document, chunks: list[Chunk]) -> None:
+async def _embed_and_store(
+    document: Document, chunks: list[Chunk], labels: dict[int, str] | None = None
+) -> None:
     embeddings_client = await get_embeddings()
     embedded: list[tuple[Chunk, list[float]]] = []
     for start in range(0, len(chunks), _EMBED_BATCH_SIZE):
@@ -125,6 +127,9 @@ async def _embed_and_store(document: Document, chunks: list[Chunk]) -> None:
     vectors = [vector for _, vector in embedded]
     embedded_pages = [chunk.page for chunk, _ in embedded]
     embedded_sections = [chunk.section for chunk, _ in embedded]
+    labels = labels or {}
+    embedded_labels = [labels.get(chunk.page) for chunk, _ in embedded]
+    embedded_parents = [chunk.parent_key for chunk, _ in embedded]
 
     await get_vector_store().upsert_chunks(
         document.id,
@@ -136,6 +141,8 @@ async def _embed_and_store(document: Document, chunks: list[Chunk]) -> None:
         vectors,
         embedded_pages,
         embedded_sections,
+        page_labels=embedded_labels,
+        parent_keys=embedded_parents,
     )
 
     runtime = get_runtime_settings()

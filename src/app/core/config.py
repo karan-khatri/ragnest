@@ -87,6 +87,12 @@ class Settings(BaseSettings):
     web_search_max_results: int = 3
     web_search_min_score: float = 0.15
 
+    # Parent-section context: the best-ranked chunks are widened to their whole
+    # section (when it fits the budget) before being sent to the LLM.
+    parent_context_enabled: bool = True
+    parent_context_max_chunks: int = 3
+    parent_context_max_chars: int = 6000
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", case_sensitive=False)
 

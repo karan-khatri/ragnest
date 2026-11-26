@@ -24,6 +24,23 @@ def _clean(text: str) -> str:
     return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
+def page_labels(pdf_bytes: bytes) -> dict[int, str]:
+    """PDF page number (1-indexed) -> the label printed on that page ("iv",
+    "219"), from the PDF's own page-label rules. Empty when the PDF defines
+    none - then citations fall back to the plain PDF page number."""
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            if not doc.get_page_labels():
+                return {}
+            return {
+                index: label
+                for index, page in enumerate(doc, start=1)
+                if (label := _clean(page.get_label() or "").strip())
+            }
+    except Exception:  # labels are a nicety: never fail ingestion over them
+        return {}
+
+
 def extract_pages(pdf_bytes: bytes) -> list[PageText]:
     """Fast fallback parser: plain text per page with PyMuPDF (no structure -
     headings, code and tables come from the Docling path instead). sort=True

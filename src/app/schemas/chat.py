@@ -29,6 +29,7 @@ class Citation(BaseModel):
     section: str | None
     score: float
     url: str | None = None  # set for web results; None for document citations
+    page_label: str | None = None  # the page number printed in the book, when known
 
 
 class MessageResponse(BaseModel):

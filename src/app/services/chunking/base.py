@@ -20,6 +20,12 @@ class Chunk:
     embed_text: str | None = None
     page_end: int | None = None
     kind: str = "text"  # "text" | "code" | "figure" for structured chunks
+    # Chunks of one section share a parent_key; at answer time the whole section
+    # can be pulled in around a matched chunk (see rag._expand_to_sections).
+    parent_key: str | None = None
+    # The page number printed on the page ("xii", "219") - differs from `page`
+    # (the PDF page index). Filled in by ingestion from the PDF's page labels.
+    page_label: str | None = None
 
 
 class ChunkingStrategy(ABC):

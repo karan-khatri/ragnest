@@ -140,3 +140,11 @@ async def test_ingest_parsed_document_embeds_section_prefixed_text_and_stores() 
     assert not args[5][0].startswith("Intro\n\n")  # but the stored text is the clean text
     assert args[8][0] == "Intro" or args[8][0] == "Intro > Setup"  # section = breadcrumb
     update_status.assert_awaited_once()
+
+
+def test_structured_chunks_of_one_section_share_a_parent_key() -> None:
+    outline, start = read_outline(_pdf_with_outline())
+    chunks = build_structured_chunks(build_elements(_sample_parts(), outline, start))
+    keys = {c.section: c.parent_key for c in chunks}
+    assert all(key and key.startswith("s") for key in keys.values())
+    assert len(set(keys.values())) == len(keys)  # one key per section

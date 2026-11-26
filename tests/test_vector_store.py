@@ -116,3 +116,38 @@ async def test_delete_chunks_for_document_deletes_by_document_id_filter() -> Non
     fake_collection.data.delete_many.assert_called_once()
     _, kwargs = fake_collection.data.delete_many.call_args
     assert "where" in kwargs
+
+
+async def test_upsert_chunks_stores_page_label_and_parent_key() -> None:
+    store, fake_client = _fake_store()
+    fake_collection = MagicMock()
+    fake_collection.batch.failed_objects = []
+    fake_client.collections.get.return_value = fake_collection
+    fake_batch = MagicMock()
+    fake_collection.batch.dynamic.return_value.__enter__.return_value = fake_batch
+
+    await store.upsert_chunks(
+        "doc-1", "u", "w", None, "book.pdf", ["a", "b"], [[0.1], [0.2]], [20, 21], ["S", "S"],
+        page_labels=["1", None], parent_keys=["s0001", "s0001"],
+    )
+
+    first, second = (c.kwargs["properties"] for c in fake_batch.add_object.call_args_list)
+    assert (first["page_label"], first["parent_key"]) == ("1", "s0001")
+    assert second["page_label"] is None
+
+
+async def test_fetch_chunks_by_parent_returns_the_section_in_reading_order() -> None:
+    store, fake_client = _fake_store()
+    fake_collection = MagicMock()
+    objects = []
+    for index, uuid in ((2, "b"), (1, "a")):
+        obj = MagicMock()
+        obj.properties = {"chunk_index": index, "text": uuid}
+        obj.uuid = uuid
+        objects.append(obj)
+    fake_collection.query.fetch_objects.return_value = MagicMock(objects=objects)
+    fake_client.collections.get.return_value = fake_collection
+
+    results = await store.fetch_chunks_by_parent("doc-1", "s0001")
+
+    assert [r["text"] for r in results] == ["a", "b"]

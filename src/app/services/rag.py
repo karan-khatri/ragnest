@@ -12,6 +12,7 @@ from app.services.llm import LLMProvider, collect_response, get_llm_provider
 from app.services.rag_retrieval import Intent, RetrievalContext, get_strategy
 from app.services.rag_settings import RuntimeRagConfig, get_runtime_settings
 from app.services.reranker import get_reranker
+from app.services.vector_store import get_vector_store
 from app.services.web_search import (
     WebResult,
     WebSearchError,
@@ -89,13 +90,15 @@ class Citation:
     section: str | None
     score: float
     url: str | None = None  # set for web results; None for document citations
+    page_label: str | None = None  # the page number printed in the book, when known
 
 
 def citation_to_dict(citation: Citation) -> dict[str, object]:
     """Document citations keep their original shape; `url` only appears on web results."""
     data = dataclasses.asdict(citation)
-    if data["url"] is None:
-        del data["url"]
+    for optional in ("url", "page_label"):
+        if data[optional] is None:
+            del data[optional]
     return data
 
 
@@ -281,6 +284,59 @@ async def _compress_context(query: str, chunks: list[dict[str, object]], runtime
     return compressed
 
 
+def _join_section(chunks: list[dict[str, object]]) -> str:
+    """Concatenates a section's chunks in order, dropping the paragraph the
+    chunker repeats at the start of the next text chunk as overlap."""
+    paragraphs: list[str] = []
+    for chunk in chunks:
+        parts = str(chunk.get("text", "")).split("\n\n")
+        if paragraphs and parts and parts[0] == paragraphs[-1]:
+            parts = parts[1:]
+        paragraphs.extend(parts)
+    return "\n\n".join(paragraphs)
+
+
+async def _expand_to_sections(top_chunks: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Small chunks match well but answer poorly alone; the LLM gets more out of
+    the whole section around the best ones. For the top few chunks that carry a
+    parent_key, swap the chunk's text for its section's text when the section
+    fits PARENT_CONTEXT_MAX_CHARS (a huge section stays as the focused chunk).
+    A section is included once, at the rank of its best chunk. Chunks without a
+    parent_key (older documents, char/semantic chunking) pass through
+    untouched. Any failure falls back to the plain chunks."""
+    settings = get_settings()
+    if not settings.parent_context_enabled:
+        return top_chunks
+    expanded: list[dict[str, object]] = []
+    seen: set[tuple[object, object]] = set()
+    widened = 0
+    for chunk in top_chunks:
+        key = (chunk.get("document_id"), chunk.get("parent_key"))
+        if not chunk.get("parent_key"):
+            expanded.append(chunk)
+            continue
+        if key in seen:
+            continue  # this section is already in, via a better-ranked chunk
+        seen.add(key)
+        if widened >= settings.parent_context_max_chunks:
+            expanded.append(chunk)
+            continue
+        widened += 1
+        try:
+            siblings = await get_vector_store().fetch_chunks_by_parent(str(key[0]), str(key[1]))
+        except Exception as exc:
+            logger.warning("PARENT CONTEXT fetch failed (%s) - keeping the chunk", type(exc).__name__)
+            expanded.append(chunk)
+            continue
+        section_text = _join_section(siblings)
+        if siblings and len(section_text) <= settings.parent_context_max_chars:
+            expanded.append({**chunk, "text": section_text})
+        else:
+            expanded.append(chunk)
+    logger.info("PARENT CONTEXT: %d chunk(s) -> %d context block(s)", len(top_chunks), len(expanded))
+    return expanded
+
+
 def _build_citations(chunks: list[dict[str, object]]) -> list[Citation]:
     citations = [
         Citation(
@@ -288,6 +344,7 @@ def _build_citations(chunks: list[dict[str, object]]) -> list[Citation]:
             page=chunk.get("page"),
             section=chunk.get("section"),
             score=round(float(chunk.get("score", 0.0)), 4),
+            page_label=chunk.get("page_label") or None,
         )
         for chunk in chunks
     ]
@@ -387,7 +444,8 @@ async def stream_chat_response(
     # be noise, not signal.
     if runtime.enable_context_compression and top_chunks:
         yield PipelineStage(stage="compress", label="Preparing context…")
-    context = await _compress_context(query, top_chunks, runtime)
+    context_chunks = await _expand_to_sections(top_chunks)
+    context = await _compress_context(query, context_chunks, runtime)
     if web_results:
         context = (context + "\n\n" if context else "") + format_web_context(web_results)
 

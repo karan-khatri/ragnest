@@ -91,6 +91,8 @@ async def test_ingest_document_completes_and_upserts() -> None:
         [[0.1, 0.2, 0.3]],
         [1],
         [None],
+        page_labels=[None],
+        parent_keys=[None],
     )
     fake_update_status.assert_awaited_once_with(
         "doc-123",
