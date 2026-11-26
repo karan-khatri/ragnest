@@ -213,7 +213,7 @@ def test_send_message_streams_citations_event_and_persists_them() -> None:
     detail = client.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()["data"]
     assistant_message = detail["messages"][1]
     assert assistant_message["citations"] == [
-        {"document": "policy.pdf", "page": 4, "section": "Authentication", "score": 0.94}
+        {"document": "policy.pdf", "page": 4, "section": "Authentication", "score": 0.94, "url": None}
     ]
     assert assistant_message["llm_provider"] == "ollama"
     assert assistant_message["llm_model"] == "llama3.2"

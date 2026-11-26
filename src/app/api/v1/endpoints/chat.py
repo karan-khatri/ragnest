@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import httpx
 from fastapi import APIRouter, Depends
@@ -34,7 +34,13 @@ from app.services.conversations import (
     update_conversation_model,
     update_title,
 )
-from app.services.rag import ChatResult, PipelineStage, generate_conversation_title, stream_chat_response
+from app.services.rag import (
+    ChatResult,
+    PipelineStage,
+    citation_to_dict,
+    generate_conversation_title,
+    stream_chat_response,
+)
 from app.services.rag_settings import list_model_providers
 from app.services.workspaces import is_member
 
@@ -252,7 +258,7 @@ async def _run_pipeline(
             workspace_id, conversation_id, user_content, history, llm_provider, llm_model
         ):
             if isinstance(chunk, ChatResult):
-                citations = [asdict(citation) for citation in chunk.citations]
+                citations = [citation_to_dict(citation) for citation in chunk.citations]
                 used_provider = chunk.llm_provider
                 used_model = chunk.llm_model
             elif isinstance(chunk, str):
@@ -323,7 +329,7 @@ async def send_message(
                 yield f"event: stage\ndata: {json.dumps({'stage': chunk.stage, 'label': chunk.label})}\n\n"
                 continue
             if isinstance(chunk, ChatResult):
-                citations = [asdict(citation) for citation in chunk.citations]
+                citations = [citation_to_dict(citation) for citation in chunk.citations]
                 yield f"event: citations\ndata: {json.dumps(citations)}\n\n"
                 continue
             if isinstance(chunk, _PipelineError):

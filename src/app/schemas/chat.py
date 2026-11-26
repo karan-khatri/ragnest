@@ -28,6 +28,7 @@ class Citation(BaseModel):
     page: int | None
     section: str | None
     score: float
+    url: str | None = None  # set for web results; None for document citations
 
 
 class MessageResponse(BaseModel):

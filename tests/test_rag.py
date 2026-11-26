@@ -62,7 +62,7 @@ def _classify_reply(intent: str, query: str, entities: str = "") -> str:
 
 async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -> None:
     fake_embeddings = MagicMock()
-    fake_embeddings.embed = AsyncMock(return_value=[0.1, 0.2])
+    fake_embeddings.embed_query = AsyncMock(return_value=[0.1, 0.2])
 
     fake_vector_store = MagicMock()
     fake_vector_store.search = AsyncMock(
@@ -119,7 +119,7 @@ async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -
     assert result.llm_model == "llama3.2"
 
     pool_size = runtime.rag_candidate_pool_size
-    fake_embeddings.embed.assert_awaited_once_with("What experience does Karan have?")
+    fake_embeddings.embed_query.assert_awaited_once_with("What experience does Karan have?")
     fake_vector_store.search.assert_awaited_once_with(
         "workspace-1", "conversation-1", [0.1, 0.2], pool_size
     )
@@ -133,7 +133,7 @@ async def test_stream_chat_response_uses_rewritten_query_for_retrieval_but_origi
     None
 ):
     fake_embeddings = MagicMock()
-    fake_embeddings.embed = AsyncMock(return_value=[0.9, 0.9])
+    fake_embeddings.embed_query = AsyncMock(return_value=[0.9, 0.9])
 
     fake_vector_store = MagicMock()
     fake_vector_store.search = AsyncMock(return_value=[])
@@ -168,7 +168,7 @@ async def test_stream_chat_response_uses_rewritten_query_for_retrieval_but_origi
         async for _ in stream_chat_response("workspace-1", "conversation-1", "original question", []):
             pass
 
-    fake_embeddings.embed.assert_awaited_once_with("rewritten standalone query")
+    fake_embeddings.embed_query.assert_awaited_once_with("rewritten standalone query")
     fake_vector_store.bm25_search.assert_awaited_once_with(
         "workspace-1",
         "conversation-1",
@@ -180,7 +180,7 @@ async def test_stream_chat_response_uses_rewritten_query_for_retrieval_but_origi
 
 async def test_stream_chat_response_skips_retrieval_entirely_for_translation_intent() -> None:
     fake_embeddings = MagicMock()
-    fake_embeddings.embed = AsyncMock()
+    fake_embeddings.embed_query = AsyncMock()
 
     fake_vector_store = MagicMock()
     fake_vector_store.search = AsyncMock()
@@ -216,7 +216,7 @@ async def test_stream_chat_response_skips_retrieval_entirely_for_translation_int
 
     assert [item for item in results if isinstance(item, str)] == ["merci"]
     assert results[-1].citations == []
-    fake_embeddings.embed.assert_not_awaited()
+    fake_embeddings.embed_query.assert_not_awaited()
     fake_vector_store.search.assert_not_awaited()
     fake_vector_store.bm25_search.assert_not_awaited()
     fake_reranker.rerank.assert_not_awaited()

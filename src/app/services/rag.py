@@ -4,6 +4,7 @@ import dataclasses
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
+from app.core.config import get_settings
 from app.core.logging import get_rag_pipeline_logger, redact_secrets
 from app.db.models import Message
 from app.services.embeddings import get_embeddings
@@ -11,6 +12,13 @@ from app.services.llm import LLMProvider, collect_response, get_llm_provider
 from app.services.rag_retrieval import Intent, RetrievalContext, get_strategy
 from app.services.rag_settings import RuntimeRagConfig, get_runtime_settings
 from app.services.reranker import get_reranker
+from app.services.web_search import (
+    WebResult,
+    WebSearchError,
+    format_web_context,
+    get_web_search,
+    should_search_web,
+)
 
 logger = get_rag_pipeline_logger()
 
@@ -80,6 +88,15 @@ class Citation:
     page: int | None
     section: str | None
     score: float
+    url: str | None = None  # set for web results; None for document citations
+
+
+def citation_to_dict(citation: Citation) -> dict[str, object]:
+    """Document citations keep their original shape; `url` only appears on web results."""
+    data = dataclasses.asdict(citation)
+    if data["url"] is None:
+        del data["url"]
+    return data
 
 
 @dataclass(frozen=True)
@@ -316,7 +333,7 @@ async def stream_chat_response(
     else:
         yield PipelineStage(stage="retrieve", label="Searching your documents…")
         logger.info("EMBEDDING request: text=%r", rewrite_result.query)
-        query_vector = await (await get_embeddings()).embed(rewrite_result.query)
+        query_vector = await (await get_embeddings()).embed_query(rewrite_result.query)
         logger.info("EMBEDDING result: dim=%d preview=%s", len(query_vector), query_vector[:5])
 
         strategy = get_strategy(rewrite_result.intent)
@@ -343,6 +360,26 @@ async def stream_chat_response(
 
     citations = _build_citations(top_chunks)
 
+    web_results: list[WebResult] = []
+    web_search = get_web_search()
+    if (
+        web_search is not None
+        and rewrite_result.intent != Intent.TRANSLATION
+        and should_search_web(top_chunks, get_settings().web_search_min_score)
+    ):
+        yield PipelineStage(stage="web", label="Searching the web…")
+        try:
+            web_results = await web_search.search(
+                rewrite_result.query, get_settings().web_search_max_results
+            )
+        except WebSearchError as exc:
+            logger.warning("WEB SEARCH failed (%s) - answering from the documents only", exc)
+        citations += [
+            Citation(document=result.title, page=None, section=None, score=0.0, url=result.url)
+            for result in web_results
+        ]
+        logger.info("WEB SEARCH: %d result(s) added for query=%r", len(web_results), rewrite_result.query)
+
     # Compression judges relevance against the user's actual question, not the
     # retrieval-only rewritten one. Only worth a stage of its own when it's
     # actually enabled - disabled, _compress_context() just joins the raw
@@ -351,6 +388,8 @@ async def stream_chat_response(
     if runtime.enable_context_compression and top_chunks:
         yield PipelineStage(stage="compress", label="Preparing context…")
     context = await _compress_context(query, top_chunks, runtime)
+    if web_results:
+        context = (context + "\n\n" if context else "") + format_web_context(web_results)
 
     yield PipelineStage(stage="generate", label="Generating your answer…")
 
