@@ -5,6 +5,7 @@ import asyncio
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
 from app.services.embeddings.ollama import OllamaEmbeddings
 from app.services.embeddings.sentence_transformer import SentenceTransformerEmbeddings
+from app.services.embeddings.voyage import VoyageEmbeddings
 from app.services.rag_settings import get_runtime_settings
 
 __all__ = ["EmbeddingError", "EmbeddingProvider", "get_embeddings"]
@@ -14,7 +15,7 @@ __all__ = ["EmbeddingError", "EmbeddingProvider", "get_embeddings"]
 # model, for sentence_transformers) when an admin has actually changed
 # embedding_provider/the relevant model name (or its base_url) via
 # /admin/rag-settings or /admin/model-providers.
-_cached_key: tuple[str, str, str | None] | None = None
+_cached_key: tuple[str, str, str | None, str | None] | None = None
 _cached_instance: EmbeddingProvider | None = None
 
 
@@ -32,7 +33,12 @@ async def get_embeddings() -> EmbeddingProvider:
 
     global _cached_key, _cached_instance
     settings = get_runtime_settings()
-    key = (settings.embedding_provider, settings.embedding_model, settings.embedding_base_url)
+    key = (
+        settings.embedding_provider,
+        settings.embedding_model,
+        settings.embedding_base_url,
+        settings.embedding_api_key,
+    )
 
     if key != _cached_key:
         previous_instance = _cached_instance
@@ -43,6 +49,13 @@ async def get_embeddings() -> EmbeddingProvider:
         elif settings.embedding_provider == "sentence_transformers":
             raw_instance = await asyncio.to_thread(
                 SentenceTransformerEmbeddings, settings.embedding_model
+            )
+        elif settings.embedding_provider == "voyage":
+            raw_instance = await asyncio.to_thread(
+                VoyageEmbeddings,
+                settings.embedding_model,
+                settings.embedding_base_url,
+                settings.embedding_api_key,
             )
         else:
             raise ValueError(f"Unsupported embedding provider: {settings.embedding_provider}")

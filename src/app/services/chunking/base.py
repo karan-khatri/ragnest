@@ -14,6 +14,12 @@ class Chunk:
     text: str
     page: int
     section: str | None = None
+    # What actually gets embedded, when it differs from the stored text (the
+    # structured chunker prepends the section path so a query matches a chunk
+    # by topic as well as by wording). None = embed `text` as is.
+    embed_text: str | None = None
+    page_end: int | None = None
+    kind: str = "text"  # "text" | "code" | "figure" for structured chunks
 
 
 class ChunkingStrategy(ABC):

@@ -16,10 +16,12 @@ from app.schemas.document import (
 from app.schemas.response import APIResponse
 from app.services.conversations import get_conversation_for_user
 from app.services.documents import (
+    PARSED_UPLOAD_ALLOWED_STATUSES,
     create_document,
     delete_document,
     get_document_for_workspace_member,
     list_documents_for_workspace,
+    parsed_key_for,
 )
 from app.services.permissions import WORKSPACE_DOCUMENTS_DELETE, user_has_workspace_permission
 from app.services.storage import get_storage
@@ -45,7 +47,9 @@ async def presign_uploads(
 
     uploads: list[PresignedUpload] = []
     for file_name in payload.file_names:
-        document = await create_document(file_name, user.id, payload.workspace_id)
+        document = await create_document(
+            file_name, user.id, payload.workspace_id, parser=payload.parser
+        )
         presigned = storage.presign_post(document.s3_key, "application/pdf", max_size_bytes)
         uploads.append(
             PresignedUpload(
@@ -60,6 +64,52 @@ async def presign_uploads(
         )
 
     return success_response(data=uploads, message="Presigned upload URLs generated")
+
+
+@router.post(
+    "/pdfs/{document_id}/parsed/presign",
+    response_model=APIResponse[PresignedUpload],
+    summary="Get a presigned upload URL for a Docling document's parsed JSON (zip)",
+)
+async def presign_parsed_upload(
+    document_id: str, user: User = Depends(get_current_user)
+) -> APIResponse[PresignedUpload]:
+    """The offline (Colab) Docling run produces a zip of part_*.json files;
+    uploading it to parsed/<document_id>/parts.zip triggers ingestion through
+    the same S3 -> SQS -> worker path as the PDF. Only the uploader, or
+    someone who may delete the workspace's documents, can supply it - the
+    parsed text becomes what the document's answers are built from."""
+    document = await get_document_for_workspace_member(document_id, user.id)
+    if document is None:
+        raise ServiceError("Document not found", status_code=404)
+    if document.user_id != user.id and not await user_has_workspace_permission(
+        user.id, document.workspace_id, WORKSPACE_DOCUMENTS_DELETE
+    ):
+        raise ServiceError(
+            "You don't have permission to upload parsed output for this document", status_code=403
+        )
+    if document.parser != "docling":
+        raise ServiceError("This document is not a Docling document", status_code=400)
+    if document.status not in PARSED_UPLOAD_ALLOWED_STATUSES:
+        raise ServiceError(
+            f"The document is {document.status!r}; parsed output can only be uploaded "
+            "while it is awaiting parse or after a failure",
+            status_code=409,
+        )
+
+    settings = get_settings()
+    presigned = get_storage().presign_post(
+        parsed_key_for(document.id), "application/zip", settings.pdf_max_upload_mb * 1024 * 1024
+    )
+    return success_response(
+        data=PresignedUpload(
+            document_id=document.id,
+            file_name="parts.zip",
+            upload_url=presigned["url"],
+            upload_fields=presigned["fields"],
+        ),
+        message="Presigned upload URL generated",
+    )
 
 
 @router.get(
@@ -136,7 +186,11 @@ async def presign_conversation_uploads(
     uploads: list[PresignedUpload] = []
     for file_name in payload.file_names:
         document = await create_document(
-            file_name, user.id, conversation.workspace_id, conversation_id=conversation.id
+            file_name,
+            user.id,
+            conversation.workspace_id,
+            conversation_id=conversation.id,
+            parser=payload.parser,
         )
         presigned = storage.presign_post(document.s3_key, "application/pdf", max_size_bytes)
         uploads.append(

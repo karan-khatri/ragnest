@@ -8,12 +8,17 @@ from typing import Any
 from urllib.parse import unquote_plus
 
 from app.services.documents import document_id_from_key, get_document, update_status
-from app.services.ingestion import ingest_document
+from app.services.ingestion import ingest_document, ingest_parsed_document
 from app.services.pdf_extraction import is_valid_pdf
 from app.services.sqs import get_queue
 from app.services.storage import get_storage
 
 logger = logging.getLogger(__name__)
+
+# Docling output for a document is uploaded to parsed/<document_id>/parts.zip
+# (see api/v1/endpoints/pdfs.py) and arrives through the same S3 -> SQS path as
+# the PDF itself; the key prefix says which of the two it is.
+PARSED_KEY_PREFIX = "parsed/"
 
 
 class PDFIngestionWorker:
@@ -75,6 +80,10 @@ class PDFIngestionWorker:
         key = unquote_plus(record["s3"]["object"]["key"])
         document_id = document_id_from_key(key)
 
+        if key.startswith(PARSED_KEY_PREFIX):
+            await self._process_parsed_record(key, document_id)
+            return
+
         try:
             pdf_bytes = await storage.get_object_bytes(key)
         except Exception:
@@ -90,13 +99,34 @@ class PDFIngestionWorker:
             logger.warning("Rejected non-PDF upload for document %s", document_id)
             return
 
-        await update_status(document_id, "processing")
-
         try:
             document = await get_document(document_id)
             if document is None:
                 raise ValueError(f"No document record found for {document_id}")
+            if document.parser == "docling":
+                # Structured parsing happens offline (Colab); nothing more to
+                # do until the parsed JSON arrives.
+                await update_status(document_id, "awaiting_parse")
+                logger.info("Document %s is waiting for its Docling JSON", document_id)
+                return
+            await update_status(document_id, "processing")
             await ingest_document(document, pdf_bytes)
         except Exception as exc:
             logger.exception("Failed to process document %s", document_id)
+            await update_status(document_id, "failed", error_message=str(exc))
+
+    async def _process_parsed_record(self, key: str, document_id: str) -> None:
+        storage = get_storage()
+        try:
+            document = await get_document(document_id)
+            if document is None or document.deleted_at is not None:
+                raise ValueError(f"No document record found for {document_id}")
+            if document.parser != "docling":
+                raise ValueError("Parsed output was uploaded for a document that is not a Docling document")
+            await update_status(document_id, "processing")
+            parsed_bytes = await storage.get_object_bytes(key)
+            pdf_bytes = await storage.get_object_bytes(document.s3_key)
+            await ingest_parsed_document(document, pdf_bytes, parsed_bytes)
+        except Exception as exc:
+            logger.exception("Failed to process parsed output for document %s", document_id)
             await update_status(document_id, "failed", error_message=str(exc))

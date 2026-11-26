@@ -72,6 +72,21 @@ class Settings(BaseSettings):
     grok_api_key: str = ""
     grok_base_url: str = "https://api.x.ai/v1"
 
+    # Voyage AI (MongoDB) embeddings - see services/embeddings/voyage.py.
+    # The free tier allows ~3 requests/min, so set VOYAGE_MIN_INTERVAL_SECONDS=20
+    # there; with a payment method on file it can stay 0.
+    voyage_api_key: str = ""
+    voyage_min_interval_seconds: float = 0.0
+    voyage_batch_tokens: int = 6000
+
+    # Web search fallback - see services/web_search.py. Off unless a provider is
+    # chosen. min_score is compared with the reranker's best score (0-1 for the
+    # default cross-encoder): below it, the web is searched as well.
+    web_search_provider: str = "none"  # "none" | "duckduckgo" | "tavily"
+    tavily_api_key: str = ""
+    web_search_max_results: int = 3
+    web_search_min_score: float = 0.15
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", case_sensitive=False)
 

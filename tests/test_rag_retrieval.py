@@ -147,7 +147,7 @@ async def test_retrieve_comparison_interleaves_per_entity_results() -> None:
     )
     fake_vector_store.bm25_search = AsyncMock(return_value=[])
     fake_embeddings = MagicMock()
-    fake_embeddings.embed = AsyncMock(return_value=[0.1, 0.2])
+    fake_embeddings.embed_query = AsyncMock(return_value=[0.1, 0.2])
 
     ctx = _ctx(entities=["Alpha", "Beta"])
 
@@ -304,7 +304,7 @@ async def test_retrieve_general_fans_out_across_multi_query_variants() -> None:
     )
     fake_vector_store.bm25_search = AsyncMock(return_value=[])
     fake_embeddings = MagicMock()
-    fake_embeddings.embed = AsyncMock(return_value=[0.5, 0.5])
+    fake_embeddings.embed_query = AsyncMock(return_value=[0.5, 0.5])
     fake_llm = MagicMock()
 
     async def fake_stream_generate(messages, **_kwargs):

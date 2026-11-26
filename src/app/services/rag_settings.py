@@ -141,6 +141,9 @@ class RuntimeRagConfig:
     embedding_provider: str
     embedding_model: str
     embedding_base_url: str | None
+    # Resolved from the embedding ModelProvider row's secret_env_var, same as
+    # llm_api_key. Defaulted so existing constructors keep working.
+    embedding_api_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -382,6 +385,11 @@ def _detail_to_runtime_config(detail: PipelineDetail) -> RuntimeRagConfig:
         embedding_provider=detail.embedding_provider.provider,
         embedding_model=detail.embedding_provider.model_name,
         embedding_base_url=detail.embedding_provider.base_url,
+        embedding_api_key=(
+            os.environ.get(detail.embedding_provider.secret_env_var)
+            if detail.embedding_provider.secret_env_var
+            else None
+        ),
     )
 
 
@@ -419,7 +427,7 @@ async def list_model_providers(kind: str | None = None, *, active_only: bool = T
 
 _PROVIDERS_BY_KIND = {
     "llm": {"ollama", "grok"},
-    "embedding": {"ollama", "sentence_transformers"},
+    "embedding": {"ollama", "sentence_transformers", "voyage"},
     "reranker": {"cross_encoder"},
 }
 

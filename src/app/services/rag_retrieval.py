@@ -223,7 +223,7 @@ async def _multi_query_vector_search(
     embeddings = await get_embeddings()
     per_variant_results = [await store.search(ctx.workspace_id, ctx.conversation_id, base_vector, pool_size)]
     for variant in variants[1:]:
-        variant_vector = await embeddings.embed(variant)
+        variant_vector = await embeddings.embed_query(variant)
         per_variant_results.append(
             await store.search(ctx.workspace_id, ctx.conversation_id, variant_vector, pool_size)
         )
@@ -348,7 +348,7 @@ async def _retrieve_comparison(ctx: RetrievalContext) -> list[dict[str, object]]
     per_entity_ranked: list[list[dict[str, object]]] = []
     for entity in ctx.entities:
         entity_query = f"{ctx.rewritten_query} {entity}"
-        entity_vector = await embeddings.embed(entity_query)
+        entity_vector = await embeddings.embed_query(entity_query)
         # multi_query=False: this loop already fans out per entity - see
         # _multi_query_vector_search()'s docstring for why stacking both
         # would multiply cost by N-variants x N-entities.

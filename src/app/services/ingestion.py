@@ -6,8 +6,10 @@ import logging
 from app.db.models import Document
 from app.services.chunking import get_chunker
 from app.services.chunking.base import Chunk
+from app.services.chunking.structured import build_structured_chunks
 from app.services.documents import update_status
 from app.services.embeddings import EmbeddingError, EmbeddingProvider, get_embeddings
+from app.services.parsing.docling_elements import build_elements, load_docling_parts, read_outline
 from app.services.pdf_extraction import extract_pages
 from app.services.rag_settings import get_runtime_settings
 from app.services.vector_store import get_vector_store
@@ -20,6 +22,9 @@ logger = logging.getLogger(__name__)
 # typical English, so a character-bounded chunk can still overflow the
 # model's context window.
 _MAX_CHUNK_SPLIT_DEPTH = 3
+# How many chunks go to the embedder per call (API providers split further by
+# their own token budget).
+_EMBED_BATCH_SIZE = 64
 _MIN_SPLITTABLE_CHUNK_LENGTH = 50
 
 
@@ -35,14 +40,20 @@ async def _embed_chunk(
     deep or too small to usefully split further. A split keeps the parent's
     page/section on both halves."""
     try:
-        vector = await embeddings_client.embed(chunk.text)
+        vector = await embeddings_client.embed(chunk.embed_text or chunk.text)
         return [(chunk, vector)]
     except EmbeddingError as exc:
         can_split = depth < _MAX_CHUNK_SPLIT_DEPTH and len(chunk.text) > _MIN_SPLITTABLE_CHUNK_LENGTH
         if can_split and "context length" in str(exc).lower():
             midpoint = len(chunk.text) // 2
-            left_chunk = Chunk(text=chunk.text[:midpoint], page=chunk.page, section=chunk.section)
-            right_chunk = Chunk(text=chunk.text[midpoint:], page=chunk.page, section=chunk.section)
+            # Halves are cut from the stored text and embed it as is: the
+            # section prefix of embed_text is not worth duplicating on both.
+            left_chunk = Chunk(
+                text=chunk.text[:midpoint], page=chunk.page, section=chunk.section, kind=chunk.kind
+            )
+            right_chunk = Chunk(
+                text=chunk.text[midpoint:], page=chunk.page, section=chunk.section, kind=chunk.kind
+            )
             left = await _embed_chunk(embeddings_client, left_chunk, document_id, depth + 1)
             right = await _embed_chunk(embeddings_client, right_chunk, document_id, depth + 1)
             return left + right
@@ -60,7 +71,7 @@ async def ingest_document(document: Document, pdf_bytes: bytes) -> None:
     whole batch. Extracted out of PDFIngestionWorker (the only caller until
     now) so Rebuild Index can reuse the exact same ingest path instead of a
     second, drifting implementation."""
-    # pypdf's extract_text() is pure-Python and synchronous - for a
+    # PDF text extraction is synchronous CPU work - for a
     # dense/adversarial PDF (up to the 50MB cap) this can take long enough
     # to stall the whole process's event loop, since the ingestion worker
     # runs in the same process as the FastAPI app (see main.py) - blocking
@@ -71,11 +82,41 @@ async def ingest_document(document: Document, pdf_bytes: bytes) -> None:
     chunks = await get_chunker().chunk(pages)
     if not chunks:
         raise ValueError("No extractable text found in PDF")
+    await _embed_and_store(document, chunks)
 
+
+async def ingest_parsed_document(document: Document, pdf_bytes: bytes, parsed_bytes: bytes) -> None:
+    """Ingest path for documents parsed offline with Docling: the uploaded
+    Docling JSON (zip of parts) gives structure, the PDF itself supplies the
+    bookmark outline and the text layer that listings are checked against.
+    Everything after chunking is shared with ingest_document()."""
+
+    def _build() -> list[Chunk]:
+        parts = load_docling_parts(parsed_bytes)
+        outline, start_page = read_outline(pdf_bytes)
+        return build_structured_chunks(build_elements(parts, outline, start_page))
+
+    chunks = await asyncio.to_thread(_build)
+    if not chunks:
+        raise ValueError("No chunks could be built from the parsed document")
+    await _embed_and_store(document, chunks)
+
+
+async def _embed_and_store(document: Document, chunks: list[Chunk]) -> None:
     embeddings_client = await get_embeddings()
     embedded: list[tuple[Chunk, list[float]]] = []
-    for chunk in chunks:
-        embedded.extend(await _embed_chunk(embeddings_client, chunk, document.id))
+    for start in range(0, len(chunks), _EMBED_BATCH_SIZE):
+        group = chunks[start : start + _EMBED_BATCH_SIZE]
+        try:
+            group_vectors = await embeddings_client.embed_documents(
+                [chunk.embed_text or chunk.text for chunk in group]
+            )
+            embedded.extend(zip(group, group_vectors, strict=True))
+        except EmbeddingError:
+            # One bad chunk shouldn't lose the group: redo it chunk by chunk
+            # through the recursive splitter below.
+            for chunk in group:
+                embedded.extend(await _embed_chunk(embeddings_client, chunk, document.id))
 
     if not embedded:
         raise ValueError("No chunks could be embedded")

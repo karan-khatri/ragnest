@@ -208,29 +208,36 @@ class LoggingLLMProvider(LLMProvider):
 
 
 class LoggingEmbeddingProvider(EmbeddingProvider):
-    """Wraps a real EmbeddingProvider and records every embed() call,
+    """Wraps a real EmbeddingProvider and records every embed call,
     fire-and-forget - same shape as LoggingLLMProvider. Token counts here
     are estimated from input text length (see _estimate_tokens above), not
     provider-reported: Ollama's /api/embeddings response doesn't reliably
-    carry a real token count, unlike /api/chat."""
+    carry a real token count, unlike /api/chat.
+
+    embed_query()/embed_documents() are forwarded explicitly: if they fell
+    through to the base-class defaults they would call self.embed() and so
+    always reach the inner provider as a *document* embedding, silently
+    losing the query/document distinction providers like Voyage rely on."""
+
+    _MAX_LOGGED_PROMPT_CHARS = 4000
 
     def __init__(self, inner: EmbeddingProvider, provider_name: str, model_name: str) -> None:
         self.inner = inner
         self._provider_name = provider_name
         self._model_name = model_name
 
-    async def embed(self, text: str) -> list[float]:
+    async def _logged(self, prompt_text: str, prompt_tokens: int, call, response_text) -> object:  # noqa: ANN001
         start = time.perf_counter()
         try:
-            vector = await self.inner.embed(text)
+            result = await call()
         except Exception as exc:
             _log_call_in_background(
                 call_type="embedding",
                 provider=self._provider_name,
                 model=self._model_name,
-                prompt_text=text,
+                prompt_text=prompt_text,
                 response_text="",
-                prompt_tokens=_estimate_tokens(text),
+                prompt_tokens=prompt_tokens,
                 completion_tokens=None,
                 latency_ms=int((time.perf_counter() - start) * 1000),
                 success=False,
@@ -241,15 +248,40 @@ class LoggingEmbeddingProvider(EmbeddingProvider):
             call_type="embedding",
             provider=self._provider_name,
             model=self._model_name,
-            prompt_text=text,
-            response_text=f"<{len(vector)}-dim vector>",
-            prompt_tokens=_estimate_tokens(text),
+            prompt_text=prompt_text,
+            response_text=response_text(result),
+            prompt_tokens=prompt_tokens,
             completion_tokens=None,
             latency_ms=int((time.perf_counter() - start) * 1000),
             success=True,
             error_message=None,
         )
-        return vector
+        return result
+
+    async def embed(self, text: str) -> list[float]:
+        return await self._logged(  # type: ignore[return-value]
+            text,
+            _estimate_tokens(text),
+            lambda: self.inner.embed(text),
+            lambda vector: f"<{len(vector)}-dim vector>",
+        )
+
+    async def embed_query(self, text: str) -> list[float]:
+        return await self._logged(  # type: ignore[return-value]
+            text,
+            _estimate_tokens(text),
+            lambda: self.inner.embed_query(text),
+            lambda vector: f"<{len(vector)}-dim vector>",
+        )
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        joined = "\n---\n".join(texts)[: self._MAX_LOGGED_PROMPT_CHARS]
+        return await self._logged(  # type: ignore[return-value]
+            joined,
+            sum(_estimate_tokens(text) for text in texts),
+            lambda: self.inner.embed_documents(texts),
+            lambda vectors: f"<{len(vectors)} vectors>",
+        )
 
     async def close(self) -> None:
         await self.inner.close()

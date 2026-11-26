@@ -17,6 +17,10 @@ from app.services.workspaces import is_member
 logger = logging.getLogger(__name__)
 
 _MAX_FILENAME_LENGTH = 255
+
+# A Docling document can receive its parsed JSON while it waits for it, or
+# again after a failed attempt (e.g. a corrupt zip) - never mid-processing.
+PARSED_UPLOAD_ALLOWED_STATUSES = ("awaiting_parse", "failed")
 _UNSAFE_FILENAME_CHARS = re.compile(r"[\x00-\x1f\x7f\\/]")
 
 
@@ -39,6 +43,7 @@ async def create_document(
     user_id: str,
     workspace_id: str,
     conversation_id: str | None = None,
+    parser: str = "pymupdf",
 ) -> Document:
     original_filename = _sanitize_filename(original_filename)
     document_id = str(uuid.uuid4())
@@ -57,6 +62,7 @@ async def create_document(
         s3_key=f"uploads/{document_id}/{original_filename}",
         original_filename=original_filename,
         status="pending",
+        parser=parser,
         index_config_id=runtime.index_config_id,
         pipeline_id=runtime.pipeline_id,
     )
@@ -172,7 +178,13 @@ async def list_reindexable_documents() -> list[Document]:
     async with async_session_factory() as session:
         result = await session.execute(
             select(Document).where(
-                Document.status.in_(("completed", "failed")), Document.deleted_at.is_(None)
+                Document.status.in_(("completed", "failed")),
+                Document.deleted_at.is_(None),
+                # A Docling document's text lives in its parsed JSON, not the
+                # PDF: re-ingesting the PDF here would silently downgrade it
+                # to flat PyMuPDF text. Rebuilding those comes with the JSON
+                # ingest path.
+                Document.parser == "pymupdf",
             )
         )
         return list(result.scalars().all())
@@ -197,6 +209,8 @@ async def delete_document(document_id: str) -> None:
         return
 
     await get_storage().delete_object(document.s3_key)
+    # Docling documents also keep their uploaded parse output; a no-op for the rest.
+    await get_storage().delete_object(parsed_key_for(document_id))
     await get_vector_store().delete_chunks_for_document(document_id)
 
     async with async_session_factory() as session:
@@ -216,3 +230,7 @@ async def delete_document(document_id: str) -> None:
 
 def document_id_from_key(s3_key: str) -> str:
     return s3_key.split("/")[1]
+
+
+def parsed_key_for(document_id: str) -> str:
+    return f"parsed/{document_id}/parts.zip"
