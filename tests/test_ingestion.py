@@ -64,6 +64,7 @@ async def test_ingest_document_completes_and_upserts() -> None:
 
     fake_vector_store = MagicMock()
     fake_vector_store.upsert_chunks = AsyncMock()
+    fake_vector_store.delete_chunks_for_document = AsyncMock()
 
     fake_update_status = AsyncMock()
 
@@ -81,6 +82,8 @@ async def test_ingest_document_completes_and_upserts() -> None:
     ):
         await ingest_document(document, PDF_HEADER)
 
+    # Whatever an earlier run stored is replaced, not added to.
+    fake_vector_store.delete_chunks_for_document.assert_awaited_once_with("doc-123")
     fake_vector_store.upsert_chunks.assert_awaited_once_with(
         "doc-123",
         "owner-1",
@@ -117,6 +120,7 @@ async def test_ingest_document_splits_a_chunk_that_exceeds_the_context_length() 
 
     fake_vector_store = MagicMock()
     fake_vector_store.upsert_chunks = AsyncMock()
+    fake_vector_store.delete_chunks_for_document = AsyncMock()
     fake_update_status = AsyncMock()
 
     with (
@@ -156,6 +160,7 @@ async def test_ingest_document_skips_an_unembeddable_chunk_but_completes_with_th
 
     fake_vector_store = MagicMock()
     fake_vector_store.upsert_chunks = AsyncMock()
+    fake_vector_store.delete_chunks_for_document = AsyncMock()
     fake_update_status = AsyncMock()
 
     with (

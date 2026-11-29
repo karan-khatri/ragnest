@@ -13,6 +13,10 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 
+class ObjectMissingError(Exception):
+    """The requested object (or the whole bucket) is not in storage."""
+
+
 class S3Storage:
     def __init__(self) -> None:
         settings = get_settings()
@@ -89,7 +93,12 @@ class S3Storage:
 
     async def get_object_bytes(self, key: str) -> bytes:
         def _get() -> bytes:
-            response = self._client.get_object(Bucket=self._bucket, Key=key)
+            try:
+                response = self._client.get_object(Bucket=self._bucket, Key=key)
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "NoSuchBucket"):
+                    raise ObjectMissingError(f"{key} is not in storage") from exc
+                raise
             return response["Body"].read()  # type: ignore[no-any-return]
 
         return await asyncio.to_thread(_get)

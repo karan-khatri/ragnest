@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from app.workers.pdf_worker import PDFIngestionWorker
 
 PDF_HEADER = b"%PDF-1.4\n%%EOF"
@@ -12,6 +14,7 @@ NOT_A_PDF = b"not a pdf at all"
 def _fake_document(document_id: str) -> MagicMock:
     document = MagicMock()
     document.id = document_id
+    document.status = "pending"
     return document
 
 
@@ -130,6 +133,7 @@ async def test_process_record_parks_docling_documents_as_awaiting_parse() -> Non
     document_id = "doc-789"
     document = _fake_document(document_id)
     document.parser = "docling"
+    document.status = "pending"
 
     fake_storage = MagicMock()
     fake_storage.get_object_bytes = AsyncMock(return_value=PDF_HEADER)
@@ -193,3 +197,55 @@ async def test_parsed_upload_for_a_non_docling_document_fails_it() -> None:
 
     fake_ingest.assert_not_awaited()
     assert fake_update_status.await_args.args[1] == "failed"
+
+
+async def test_a_repeated_event_does_not_index_a_completed_document_again() -> None:
+    """Restored or redelivered uploads announce themselves again."""
+    for parser, key in (("pymupdf", "uploads/doc-done/a.pdf"), ("docling", "parsed/doc-done/parts.zip")):
+        document = _fake_document("doc-done")
+        document.parser = parser
+        document.status = "completed"
+        document.deleted_at = None
+
+        fake_storage = MagicMock()
+        fake_storage.get_object_bytes = AsyncMock(return_value=PDF_HEADER)
+        fake_ingest, fake_parsed, fake_update_status = AsyncMock(), AsyncMock(), AsyncMock()
+
+        with (
+            patch("app.workers.pdf_worker.get_storage", return_value=fake_storage),
+            patch("app.workers.pdf_worker.get_queue", return_value=MagicMock()),
+            patch("app.workers.pdf_worker.get_document", AsyncMock(return_value=document)),
+            patch("app.workers.pdf_worker.update_status", fake_update_status),
+            patch("app.workers.pdf_worker.ingest_document", fake_ingest),
+            patch("app.workers.pdf_worker.ingest_parsed_document", fake_parsed),
+        ):
+            await PDFIngestionWorker()._process_record(_s3_event_record(key))
+
+        fake_ingest.assert_not_awaited()
+        fake_parsed.assert_not_awaited()
+        fake_update_status.assert_not_awaited()
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "processing"])
+async def test_process_record_keeps_the_outcome_when_the_parsed_zip_was_handled_first(status: str) -> None:
+    """The queue doesn't guarantee that the PDF's event arrives before the
+    ZIP's - it must not push a handled document back to "awaiting_parse"."""
+    document_id = "doc-790"
+    document = _fake_document(document_id)
+    document.parser = "docling"
+    document.status = status
+
+    fake_storage = MagicMock()
+    fake_storage.get_object_bytes = AsyncMock(return_value=PDF_HEADER)
+    fake_update_status = AsyncMock()
+
+    worker = PDFIngestionWorker()
+
+    with (
+        patch("app.workers.pdf_worker.get_storage", return_value=fake_storage),
+        patch("app.workers.pdf_worker.get_document", AsyncMock(return_value=document)),
+        patch("app.workers.pdf_worker.update_status", fake_update_status),
+    ):
+        await worker._process_record(_s3_event_record(f"uploads/{document_id}/book.pdf"))
+
+    fake_update_status.assert_not_awaited()

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, patch
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -427,7 +429,9 @@ async def test_admin_can_start_and_check_rebuild_index_status() -> None:
     assert idle_response.status_code == 200
     assert idle_response.json()["data"]["status"] == "idle"
 
-    start_response = client.post("/api/v1/admin/rag-settings/rebuild-index", headers=headers)
+    # The job itself is covered in test_reindex.py; here it must not run.
+    with patch("app.services.reindex._run_rebuild", AsyncMock()):
+        start_response = client.post("/api/v1/admin/rag-settings/rebuild-index", headers=headers)
     assert start_response.status_code == 200
     started = start_response.json()["data"]
     assert started["status"] == "running"

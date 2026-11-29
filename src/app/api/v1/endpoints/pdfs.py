@@ -93,7 +93,7 @@ async def presign_parsed_upload(
     if document.status not in PARSED_UPLOAD_ALLOWED_STATUSES:
         raise ServiceError(
             f"The document is {document.status!r}; parsed output can only be uploaded "
-            "while it is awaiting parse or after a failure",
+            "before processing starts or after a failure",
             status_code=409,
         )
 

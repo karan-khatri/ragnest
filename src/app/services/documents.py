@@ -18,9 +18,10 @@ logger = logging.getLogger(__name__)
 
 _MAX_FILENAME_LENGTH = 255
 
-# A Docling document can receive its parsed JSON while it waits for it, or
-# again after a failed attempt (e.g. a corrupt zip) - never mid-processing.
-PARSED_UPLOAD_ALLOWED_STATUSES = ("awaiting_parse", "failed")
+# A Docling document can receive its parsed JSON straight after the PDF
+# ("pending" - the upload dialog sends both), while it waits for it, or again
+# after a failed attempt (e.g. a corrupt zip) - never mid-processing.
+PARSED_UPLOAD_ALLOWED_STATUSES = ("pending", "awaiting_parse", "failed")
 _UNSAFE_FILENAME_CHARS = re.compile(r"[\x00-\x1f\x7f\\/]")
 
 
@@ -153,6 +154,9 @@ async def update_status(
         document.status = status
         if error_message is not None:
             document.error_message = error_message
+        elif status in ("processing", "completed"):
+            # A retry that gets this far has left the earlier failure behind.
+            document.error_message = None
         if chunk_count is not None:
             document.chunk_count = chunk_count
         if index_config_id is not None:
@@ -180,11 +184,6 @@ async def list_reindexable_documents() -> list[Document]:
             select(Document).where(
                 Document.status.in_(("completed", "failed")),
                 Document.deleted_at.is_(None),
-                # A Docling document's text lives in its parsed JSON, not the
-                # PDF: re-ingesting the PDF here would silently downgrade it
-                # to flat PyMuPDF text. Rebuilding those comes with the JSON
-                # ingest path.
-                Document.parser == "pymupdf",
             )
         )
         return list(result.scalars().all())

@@ -1,7 +1,7 @@
 import { fetchEventSource } from "@microsoft/fetch-event-source"
 
 import { useAuthStore } from "@/features/auth/store"
-import { API_V1_URL, refreshAccessToken } from "@/lib/api/client"
+import { API_V1_URL, extractErrorMessage, refreshAccessToken } from "@/lib/api/client"
 import { queryClient } from "@/lib/query-client"
 
 import type { Citation } from "./api"
@@ -48,7 +48,10 @@ async function openStream(
         throw new ExpiredTokenError()
       }
       if (!response.ok) {
-        throw new Error(`Failed to start response stream (${response.status})`)
+        // Prefer the backend's own explanation (e.g. "the AI pipeline isn't
+        // configured yet") over a bare status code.
+        const body: unknown = await response.json().catch(() => null)
+        throw new Error(extractErrorMessage(body, `Failed to start response stream (${response.status})`))
       }
     },
     onmessage(event) {

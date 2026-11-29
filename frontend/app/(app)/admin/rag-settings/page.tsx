@@ -14,6 +14,7 @@ import { useModelProviders, useRagSettings, useUpdateRagSettings } from "@/featu
 import { GeneralTab } from "@/features/admin/rag-settings/general-tab"
 import { IndexingTab } from "@/features/admin/rag-settings/indexing-tab"
 import { INDEX_AFFECTING_FIELDS, type Draft } from "@/features/admin/rag-settings/draft"
+import { PipelineSetup } from "@/features/admin/rag-settings/pipeline-setup"
 import { ProvidersTab } from "@/features/admin/rag-settings/providers-tab"
 import { RetrievalTab } from "@/features/admin/rag-settings/retrieval-tab"
 import { useAuthStore } from "@/features/auth/store"
@@ -70,14 +71,16 @@ export default function RagSettingsPage() {
           </p>
         </div>
 
-        {isLoading || !settings ? (
+        {error ? (
+          <QueryError error={error} fallback="Could not load AI Pipeline settings." />
+        ) : isLoading || settings === undefined ? (
           <div className="flex flex-col gap-2">
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
           </div>
-        ) : error ? (
-          <QueryError error={error} fallback="Could not load AI Pipeline settings." />
+        ) : settings === null ? (
+          <PipelineSetup />
         ) : (
           <>
             <p className="text-xs text-muted-foreground">

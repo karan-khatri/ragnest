@@ -4,7 +4,7 @@ RagNest is a multi-tenant platform for ingesting documents, generating embedding
 
 ## Quick start (Docker)
 
-The whole stack - Postgres, LocalStack (S3/SQS), Weaviate, Ollama (local LLM + embeddings), the backend API, and the frontend - runs via Docker Compose. No manual installs, no API keys, nothing to configure by hand.
+The whole stack - Postgres, LocalStack (S3/SQS), Weaviate, Ollama (local LLM + embeddings), the backend API, and the frontend - runs via Docker Compose. No manual installs. Models are the one thing you configure yourself (see below).
 
 ```bash
 git clone https://github.com/karan-khatri/ragnest.git
@@ -14,7 +14,35 @@ docker compose up --build
 
 Then open **http://localhost:3000**.
 
-**First run only:** an `ollama-init` service pulls every model the seeded registry needs (`llama3.2`, `qwen3:4b`, `gemma3`, and `qwen3.5` for chat, `mxbai-embed-large` for embeddings) - several GB across all five, so the first `docker compose up` can take a while depending on your connection. Everything runs fully locally through Ollama, no API keys needed. Everything else (migrations, the S3 bucket, the SQS queue, the Weaviate schema, the model registry) bootstraps itself automatically on backend startup. Subsequent runs are fast - models and the Postgres/Weaviate/LocalStack data all persist in named volumes, so nothing re-downloads or re-initializes.
+Migrations, the S3 bucket, the SQS queue and the Weaviate schema bootstrap themselves on backend startup. Data persists in named volumes. LocalStack's free edition keeps S3 only in memory, so `docker/localstack/persist-s3.sh` copies uploaded files into its volume and restores them on each start.
+
+### Add your models
+
+No model providers are preseeded, so chat and uploads return "The AI pipeline isn't configured yet" until an admin sets them up:
+
+1. Register an account in the app, then make it an admin:
+   ```bash
+   docker compose exec backend python scripts/seed_admin.py you@example.com 'a-real-password'
+   ```
+2. Open **AI Pipeline** in the sidebar and add at least one LLM provider and one embedding provider.
+3. Select them under **Set up the pipeline** and choose **Create pipeline**. A reranker is optional.
+
+The provider name is free-form:
+
+| Kind | Built-in names | Any other name |
+|---|---|---|
+| LLM | `ollama`, `grok` | OpenAI-compatible `/chat/completions` at the host URL |
+| Embedding | `ollama`, `sentence_transformers`, `voyage` | OpenAI-compatible `/embeddings` at the host URL |
+| Reranker | `cross_encoder` (local), `voyage` (hosted) | not supported |
+
+For local models, pull them into the bundled Ollama service first, for example:
+
+```bash
+docker compose exec ollama ollama pull llama3.2
+docker compose exec ollama ollama pull mxbai-embed-large
+```
+
+For a hosted API, set the host URL including the version prefix (such as `https://api.example.com/v1`). If it needs a key, enter the **name** of an environment variable in "API key env var" and define that variable for the backend: in `.env` or your shell when running natively, or in the `backend.environment` list in `docker-compose.yml`. The key itself is never stored in the database.
 
 To stop everything: `docker compose down` (add `-v` to also wipe all data and pulled models).
 
@@ -27,8 +55,8 @@ The sections below cover running the backend and frontend directly on your machi
 - Versioned API router structure
 - Health endpoint for readiness checks
 - JWT authentication with per-user document scoping
-- PDF ingestion pipeline: presigned S3 uploads, S3-event-driven SQS processing, local embeddings via Ollama, vector storage in Weaviate
-- Chat with retrieval-augmented generation, streamed over SSE, with a pluggable LLM provider (Ollama or Grok today)
+- PDF ingestion pipeline: presigned S3 uploads, S3-event-driven SQS processing, configurable embedding providers, vector storage in Weaviate
+- Chat with retrieval-augmented generation, streamed over SSE, with runtime-configurable model providers (Ollama, Grok or any OpenAI-compatible API)
 - Postgres persistence with Alembic migrations
 - Test scaffold with `pytest`
 - Code quality tooling with `ruff` and `mypy`
@@ -53,10 +81,10 @@ tests/
 Only the backend and frontend run natively here - the infra (Postgres, LocalStack, Weaviate, Ollama) is still easiest to run via Docker:
 
 ```bash
-docker compose up -d postgres localstack weaviate ollama ollama-init
+docker compose up -d postgres localstack weaviate ollama
 ```
 
-`ollama-init` pulls the required models once and exits (`docker compose ps` will show it as "Exited (0)" - that's expected, not a failure) - see "Quick start (Docker)" above for details. Don't run a bare `docker compose up` here, since that also starts the dockerized `backend`/`frontend`, which would collide with the ones you're about to run natively below.
+Don't run a bare `docker compose up` here, since that also starts the dockerized `backend`/`frontend`, which would collide with the ones you're about to run natively below. Then set up your models as described in "Add your models" above.
 
 1. Create and activate a virtual environment.
 2. Install dependencies:
@@ -98,7 +126,7 @@ To install the built package and run it later, use the same `uvicorn` command ab
 4. Run tests:
 
 ```bash
-pytest
+pytest   # needs no running services; it cannot reach your database, files or search index
 ```
 
 ### VS Code testing
@@ -146,7 +174,7 @@ client --PUT (direct)--> S3/LocalStack
 S3 --ObjectCreated event--> SQS queue
 PDFIngestionWorker (background task, long-polls SQS)
   -> validate real PDF magic bytes (rejects/deletes anything else)
-  -> extract text -> chunk -> embed each chunk (Ollama, mxbai-embed-large)
+  -> extract text -> chunk -> embed each chunk (the pipeline's embedding model)
   -> upsert vectors+metadata into Weaviate
   -> mark Document "completed" (or "failed")
 client --GET /api/v1/pdfs/{document_id}--> status
@@ -162,15 +190,20 @@ This starts:
 - **LocalStack** (`http://localhost:4566`) — emulates S3 (bucket storage) and SQS (the event queue). On app startup, the bucket, queue, and the S3→SQS event notification wiring are all created automatically if missing (a warning is logged, and the app still starts, if LocalStack isn't reachable).
 - **Weaviate** (`http://localhost:8080`, gRPC on `50051`) — the vector store, configured with no built-in vectorizer (`DEFAULT_VECTORIZER_MODULE=none`) since the worker supplies vectors itself.
 
-You also need a local [Ollama](https://ollama.com/) server running with the embedding model pulled:
-
-```bash
-ollama pull mxbai-embed-large
-```
+Embeddings come from whichever provider the AI pipeline selects (see "Add your models").
 
 ### 2. Configure
 
 See `.env.example` for all settings (S3/SQS, Weaviate, Ollama, chunking, max upload size). Defaults match the `docker compose up` setup above.
+
+### Large documents: Docling parsed ZIP
+
+For large or complex PDFs, parse them with [Docling](https://github.com/docling-project/docling) outside the app, then upload both files on the **Documents** page:
+
+1. Choose **Upload** and add the original PDF and its ZIP together (adding a ZIP sets **Parser** to **Docling (parsed ZIP)**). One ZIP goes with one PDF.
+2. Or upload only the PDF with the Docling parser; it moves to **Needs parsed file**, and you click **Upload parsed ZIP** on that document later. The same button retries a failed document.
+
+The ZIP holds one or more Docling JSON files (for example `part_*.json`); other files are ignored. If you parse the PDF in slices, page numbers must refer to the whole PDF. The PDF and the ZIP are each limited to 50 MB (`PDF_MAX_UPLOAD_MB` on the backend and `MAX_UPLOAD_SIZE_MB` in `frontend/features/documents/upload.ts`; change both). Attachments added inside a chat use the standard parser.
 
 ### 3. Upload a PDF
 
@@ -275,20 +308,9 @@ Before retrieval, one LLM call (`_classify_and_rewrite` in `src/app/services/rag
 
 Every path still shares the same reranker and citation-building step; only what gets retrieved (and how the final set is ordered) changes.
 
-### Switching LLM providers
+### Switching models
 
-Response generation goes through an abstract `LLMProvider` (`src/app/services/llm/`), so the backend that actually generates chat responses is a config change, not a code change:
-
-| | `LLM_PROVIDER=ollama` (default) | `LLM_PROVIDER=grok` |
-|---|---|---|
-| Where it runs | Local, via your Ollama server | xAI's hosted API |
-| Setup | `ollama pull llama3.2` (or whichever model you set `LLM_MODEL` to) | Get an API key from [console.x.ai](https://console.x.ai) |
-| Required env vars | `LLM_PROVIDER=ollama`, `LLM_MODEL=llama3.2` | `LLM_PROVIDER=grok`, `LLM_MODEL=grok-4` (or another Grok model), `GROK_API_KEY=<your key>` |
-| Cost | Free (your compute) | Pay per token via xAI |
-
-To switch: update the relevant variables in `.env` and restart the app — no code changes needed. Adding a third provider later means one new file implementing `LLMProvider` in `src/app/services/llm/` plus one new branch in `get_llm_provider()` (`src/app/services/llm/__init__.py`); nothing in `services/rag.py` or the chat endpoint changes.
-
-Note: embeddings (used for retrieval) are separate from chat generation and go through their own `EMBEDDING_PROVIDER` setting (`src/app/services/embeddings/`) — switching `LLM_PROVIDER` only changes which model writes the answer, not how documents are searched. Chunking (`CHUNKING_STRATEGY`) and reranking (`RERANKER_PROVIDER`, `RAG_RERANKER_MODEL`) are similarly independent config knobs - see `docs/DECISIONS.md` for the tradeoffs and caveats of each.
+Admins change the LLM, embedding model and reranker at runtime in **AI Pipeline** settings; no `.env` edit or restart is needed. Changing the embedding model requires rebuilding the index for existing documents (**Rebuild Index** on the Indexing tab). Standard documents are re-chunked and re-embedded; Docling documents keep their chunks and only get new vectors. The current index stays in use until the rebuild succeeds. Until you rebuild after changing the model, chat falls back to keyword search or ranks poorly. Supporting a new API protocol means one new adapter in `src/app/services/llm/` or `src/app/services/embeddings/` plus a branch in its factory.
 
 ## Database (Postgres + Alembic)
 

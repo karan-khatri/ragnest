@@ -14,13 +14,13 @@ import {
 } from "@/features/admin/api"
 import { SettingField } from "@/features/admin/rag-settings/setting-field"
 
-// Kept in sync with the backend's _PROVIDERS_BY_KIND (services/rag_settings.py) -
-// the server re-validates this regardless, this is just so the picker only
-// ever offers combinations that will actually be accepted.
-const PROVIDERS_BY_KIND: Record<string, string[]> = {
-  llm: ["ollama", "grok"],
-  embedding: ["ollama", "sentence_transformers"],
-  reranker: ["cross_encoder"],
+// Help text only - the provider name is free-form, and the backend
+// (services/rag_settings.py) is what validates it.
+const PROVIDER_HINTS: Record<string, string> = {
+  llm: "ollama and grok are built in. Any other name is called as an OpenAI-compatible API and needs a host URL.",
+  embedding:
+    "ollama, sentence_transformers and voyage are built in. Any other name is called as an OpenAI-compatible API and needs a host URL.",
+  reranker: "cross_encoder and qwen3 run locally. voyage calls Voyage's rerank API. No other names are supported.",
 }
 
 interface ProviderModalProps {
@@ -44,7 +44,7 @@ interface FormState {
 function emptyForm(defaultKind: string): FormState {
   return {
     kind: defaultKind,
-    provider: PROVIDERS_BY_KIND[defaultKind]?.[0] ?? "",
+    provider: "",
     model_name: "",
     display_name: "",
     base_url: "",
@@ -81,7 +81,7 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!form.provider || !form.model_name.trim()) {
+    if (!form.provider.trim() || !form.model_name.trim()) {
       toast.error("Provider and model name are required")
       return
     }
@@ -121,8 +121,6 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
     }
   }
 
-  const providerChoices = PROVIDERS_BY_KIND[form.kind] ?? []
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -144,11 +142,7 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
                 { label: "Reranker", value: "reranker" },
               ]}
               value={form.kind}
-              onValueChange={(v) => {
-                if (typeof v !== "string") return
-                field("kind", v)
-                field("provider", PROVIDERS_BY_KIND[v]?.[0] ?? "")
-              }}
+              onValueChange={(v) => typeof v === "string" && field("kind", v)}
             >
               <SelectTrigger id="kind" disabled={isEditing}>
                 <SelectValue />
@@ -161,23 +155,14 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
             </Select>
           </SettingField>
 
-          <SettingField label="Provider" htmlFor="provider">
-            <Select
-              items={providerChoices.map((p) => ({ label: p, value: p }))}
+          <SettingField label="Provider" htmlFor="provider" description={PROVIDER_HINTS[form.kind]}>
+            <Input
+              id="provider"
               value={form.provider}
-              onValueChange={(v) => typeof v === "string" && field("provider", v)}
-            >
-              <SelectTrigger id="provider">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {providerChoices.map((p) => (
-                  <SelectItem key={p} value={p}>
-                    {p}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              onChange={(e) => field("provider", e.target.value)}
+              placeholder="Provider name"
+              required
+            />
           </SettingField>
 
           <SettingField label="Model name" htmlFor="model_name">
@@ -185,7 +170,7 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
               id="model_name"
               value={form.model_name}
               onChange={(e) => field("model_name", e.target.value)}
-              placeholder="e.g. qwen3-vl:8b"
+              placeholder="The model's name, as the provider knows it"
               required
             />
           </SettingField>
@@ -204,20 +189,18 @@ export function ProviderModal({ open, onOpenChange, provider, defaultKind = "llm
               id="base_url"
               value={form.base_url}
               onChange={(e) => field("base_url", e.target.value)}
-              placeholder="Optional - defaults to this deployment's configured host"
+              placeholder="e.g. https://api.example.com/v1 - optional for built-in providers"
             />
           </SettingField>
 
-          {form.kind === "llm" && form.provider !== "ollama" ? (
-            <SettingField label="API key env var" htmlFor="secret_env_var">
-              <Input
-                id="secret_env_var"
-                value={form.secret_env_var}
-                onChange={(e) => field("secret_env_var", e.target.value)}
-                placeholder="e.g. GROK_API_KEY - names an env var, never the key itself"
-              />
-            </SettingField>
-          ) : null}
+          <SettingField label="API key env var" htmlFor="secret_env_var">
+            <Input
+              id="secret_env_var"
+              value={form.secret_env_var}
+              onChange={(e) => field("secret_env_var", e.target.value)}
+              placeholder="Optional - names a backend env var, never the key itself"
+            />
+          </SettingField>
 
           <div className="mt-2 flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>

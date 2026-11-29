@@ -41,7 +41,7 @@ from app.services.rag import (
     generate_conversation_title,
     stream_chat_response,
 )
-from app.services.rag_settings import list_model_providers
+from app.services.rag_settings import get_runtime_settings, list_model_providers
 from app.services.workspaces import is_member
 
 logger = logging.getLogger(__name__)
@@ -296,6 +296,9 @@ async def send_message(
     if conversation is None:
         raise ServiceError("Conversation not found", status_code=404)
     logger.info("JSON Payload received for conversation %s: %s", conversation_id, payload)
+    # Raises a 409 with an explanation if no pipeline is configured - before
+    # the message is saved, rather than failing inside the background task.
+    get_runtime_settings()
 
     history = await get_messages(conversation_id)
     is_first_exchange = conversation.title is None

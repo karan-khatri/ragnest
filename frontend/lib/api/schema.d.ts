@@ -467,14 +467,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get the currently active AI pipeline configuration (requires platform.rag_settings.manage) */
+        /** Get the currently active AI pipeline configuration, or null if none has been configured yet (requires platform.rag_settings.manage) */
         get: operations["get_rag_settings_api_v1_admin_rag_settings_get"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** Change the active AI pipeline configuration at runtime, no restart required (requires platform.rag_settings.manage) */
+        /** Change the active AI pipeline configuration at runtime, no restart required. The first call must set both llm_provider_id and embedding_provider_id (requires platform.rag_settings.manage) */
         patch: operations["patch_rag_settings_api_v1_admin_rag_settings_patch"];
         trace?: never;
     };
@@ -882,6 +882,24 @@ export interface components {
             /** Message */
             message: string;
             data?: components["schemas"]["RoleResponse"] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[Union[RagSettingsResponse, NoneType]] */
+        APIResponse_Union_RagSettingsResponse__NoneType__: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            data?: components["schemas"]["RagSettingsResponse"] | null;
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
@@ -1710,6 +1728,8 @@ export interface components {
             processed: number;
             /** Failed */
             failed: number;
+            /** Message */
+            message: string | null;
             /** Started At */
             started_at: string | null;
             /** Finished At */
@@ -2987,7 +3007,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["APIResponse_RagSettingsResponse_"];
+                    "application/json": components["schemas"]["APIResponse_Union_RagSettingsResponse__NoneType__"];
                 };
             };
         };

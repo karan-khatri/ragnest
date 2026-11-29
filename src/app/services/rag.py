@@ -10,7 +10,7 @@ from app.db.models import Message
 from app.services.embeddings import get_embeddings
 from app.services.llm import LLMProvider, collect_response, get_llm_provider
 from app.services.rag_retrieval import Intent, RetrievalContext, get_strategy
-from app.services.rag_settings import RuntimeRagConfig, get_runtime_settings
+from app.services.rag_settings import RuntimeRagConfig, get_llm_connection, get_runtime_settings
 from app.services.reranker import get_reranker
 from app.services.vector_store import get_vector_store
 from app.services.web_search import (
@@ -472,8 +472,13 @@ async def stream_chat_response(
     resolved_provider = llm_provider or runtime.llm_provider
     resolved_model = llm_model or runtime.llm_model
 
+    base_url = api_key = None
+    if llm_provider or llm_model:
+        base_url, api_key = await get_llm_connection(resolved_provider, resolved_model)
+    answer_llm = get_llm_provider(llm_provider, llm_model, base_url=base_url, api_key=api_key)
+
     answer = ""
-    async for piece in get_llm_provider(llm_provider, llm_model).stream_generate(
+    async for piece in answer_llm.stream_generate(
         messages, temperature=runtime.llm_temperature, top_p=runtime.llm_top_p, max_tokens=runtime.llm_max_tokens
     ):
         answer += piece

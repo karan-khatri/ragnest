@@ -226,9 +226,15 @@ async def test_parsed_presign_for_an_awaiting_docling_document() -> None:
     document_id = _presign_docling_upload(client, headers, workspace_id, "docling")
     assert client.get(f"/api/v1/pdfs/{document_id}", headers=headers).json()["data"]["parser"] == "docling"
 
-    # Still "pending" (the PDF has not been processed yet): too early.
+    # Still "pending": allowed, because the upload dialog sends the ZIP straight
+    # after the PDF, before the worker has seen either.
     early = client.post(f"/api/v1/pdfs/{document_id}/parsed/presign", headers=headers)
-    assert early.status_code == 409
+    assert early.status_code == 200
+
+    # Mid-processing: not allowed.
+    await update_status(document_id, "processing")
+    busy = client.post(f"/api/v1/pdfs/{document_id}/parsed/presign", headers=headers)
+    assert busy.status_code == 409
 
     await update_status(document_id, "awaiting_parse")
     response = client.post(f"/api/v1/pdfs/{document_id}/parsed/presign", headers=headers)

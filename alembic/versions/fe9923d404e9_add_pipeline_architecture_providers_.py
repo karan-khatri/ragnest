@@ -277,27 +277,27 @@ def upgrade() -> None:
         ondelete="RESTRICT",
     )
 
-    documents_t = table("documents", column("index_config_id", sa.String))
-    op.get_bind().execute(
-        documents_t.update().where(documents_t.c.index_config_id.is_(None)).values(index_config_id=index_config_id)
-    )
+    if index_config_id is not None:
+        documents_t = table("documents", column("index_config_id", sa.String))
+        op.get_bind().execute(
+            documents_t.update()
+            .where(documents_t.c.index_config_id.is_(None))
+            .values(index_config_id=index_config_id)
+        )
     op.alter_column("documents", "index_config_id", nullable=False)
 
 
-def _seed_default_pipeline_and_assistants() -> str:
-    """Seeds the 7 ModelProvider rows matching today's env-sourced defaults
-    (core/config.py) plus 3 additional local Ollama LLMs available for
-    selection out of the box - one GenerationConfig/RetrievalConfig/IndexConfig from
-    those same defaults, one active Pipeline composing them, and one default
-    Assistant per existing Workspace bound to that Pipeline - so a fresh
-    migration produces immediately-usable data instead of empty catalog
-    tables, mirroring how _backfill_personal_workspaces() (see
-    3bf93c6031c2_add_workspaces_and_scope_documents_.py) seeded workspaces
-    for pre-existing users. Prompt fields are left NULL (fall back to the
-    hardcoded defaults in services/rag.py) - nothing requires a prompt row
-    to exist yet. Returns the seeded IndexConfig's id, needed by the caller
-    to backfill documents.index_config_id."""
+def _seed_default_pipeline_and_assistants() -> str | None:
+    """Nothing is preseeded on a fresh install - admins register their own
+    providers at runtime. The one exception is upgrading a database that
+    already holds documents: documents.index_config_id is NOT NULL, so those
+    rows need an IndexConfig describing how they were indexed, which requires
+    the providers it was built with plus one Pipeline and per-workspace
+    Assistants. Returns that IndexConfig's id, or None if there was nothing
+    to backfill."""
     bind = op.get_bind()
+    if bind.execute(sa.text("SELECT 1 FROM documents LIMIT 1")).first() is None:
+        return None
     now = datetime.now(UTC)
 
     providers_t = table(
@@ -368,75 +368,26 @@ def _seed_default_pipeline_and_assistants() -> str:
     )
 
     ollama_llm_id = str(uuid.uuid4())
-    qwen3_4b_llm_id = str(uuid.uuid4())
-    gemma3_llm_id = str(uuid.uuid4())
-    qwen35_llm_id = str(uuid.uuid4())
     ollama_embedding_id = str(uuid.uuid4())
-    st_embedding_id = str(uuid.uuid4())
     cross_encoder_id = str(uuid.uuid4())
     bind.execute(
         providers_t.insert(),
         [
             {
-                "id": ollama_llm_id,
-                "kind": "llm",
-                "provider": "ollama",
-                "model_name": "llama3.2",
+                "id": provider_id,
+                "kind": kind,
+                "provider": provider,
+                "model_name": model_name,
                 "is_active": True,
                 "created_at": now,
-            },
-            {
-                "id": qwen3_4b_llm_id,
-                "kind": "llm",
-                "provider": "ollama",
-                "model_name": "qwen3:4b",
-                "is_active": True,
-                "created_at": now,
-            },
-            {
-                "id": gemma3_llm_id,
-                "kind": "llm",
-                "provider": "ollama",
-                "model_name": "gemma3",
-                "is_active": True,
-                "created_at": now,
-            },
-            {
-                "id": qwen35_llm_id,
-                "kind": "llm",
-                "provider": "ollama",
-                "model_name": "qwen3.5",
-                "is_active": True,
-                "created_at": now,
-            },
-            {
-                "id": ollama_embedding_id,
-                "kind": "embedding",
-                "provider": "ollama",
-                "model_name": "mxbai-embed-large",
-                "is_active": True,
-                "created_at": now,
-            },
-            {
-                "id": st_embedding_id,
-                "kind": "embedding",
-                "provider": "sentence_transformers",
-                "model_name": "BAAI/bge-base-en-v1.5",
-                "is_active": True,
-                "created_at": now,
-            },
-            {
-                "id": cross_encoder_id,
-                "kind": "reranker",
-                "provider": "cross_encoder",
-                "model_name": "cross-encoder/ms-marco-MiniLM-L-6-v2",
-                "is_active": True,
-                "created_at": now,
-            },
+            }
+            for provider_id, kind, provider, model_name in (
+                (ollama_llm_id, "llm", "ollama", "llama3.2"),
+                (ollama_embedding_id, "embedding", "ollama", "mxbai-embed-large"),
+                (cross_encoder_id, "reranker", "cross_encoder", "cross-encoder/ms-marco-MiniLM-L-6-v2"),
+            )
         ],
     )
-    # seeded for future use, not referenced by the default pipeline itself
-    del qwen3_4b_llm_id, gemma3_llm_id, qwen35_llm_id, st_embedding_id
 
     generation_config_id = str(uuid.uuid4())
     bind.execute(

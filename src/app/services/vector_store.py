@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import uuid
 from functools import lru_cache
 from urllib.parse import urlparse
 
 import weaviate
 from weaviate.classes.config import Configure, DataType, Property
 from weaviate.classes.query import Filter, MetadataQuery
+from weaviate.exceptions import WeaviateQueryError
 
 from app.core.config import get_settings
 from app.core.logging import get_rag_pipeline_logger
@@ -23,6 +26,10 @@ _RETURN_PROPERTIES = [
     "page_label",
     "parent_key",
 ]
+# Chunks read per request when a whole document is fetched.
+_FETCH_PAGE_SIZE = 500
+# What Weaviate says when a query vector's size differs from the stored ones.
+_DIMENSION_MISMATCH = "vector lengths don't match"
 
 
 def _parse_http_url(url: str) -> tuple[str, int]:
@@ -43,8 +50,21 @@ class WeaviateStore:
             grpc_port=settings.weaviate_grpc_port,
             grpc_secure=False,
         )
+        # A rebuild builds a new collection beside the one in use and then
+        # points this alias at it. Until the first rebuild there is no alias and
+        # the configured collection name is the one in use.
+        self._alias_name = f"{self._collection_name}Active"
+        self._rebuild_name: str | None = None
 
-    def ensure_schema(self) -> None:
+    def active_collection_name(self) -> str:
+        alias = self._client.alias.get(alias_name=self._alias_name)
+        return alias.collection if alias is not None else self._collection_name
+
+    def _collection(self, name: str | None = None):  # type: ignore[no-untyped-def]
+        return self._client.collections.get(name or self.active_collection_name())
+
+    def ensure_schema(self, name: str | None = None) -> None:
+        name = name or self.active_collection_name()
         properties = [
             Property(name="document_id", data_type=DataType.TEXT),
             Property(name="user_id", data_type=DataType.TEXT),
@@ -58,9 +78,9 @@ class WeaviateStore:
             Property(name="page_label", data_type=DataType.TEXT),
             Property(name="parent_key", data_type=DataType.TEXT),
         ]
-        if not self._client.collections.exists(self._collection_name):
+        if not self._client.collections.exists(name):
             self._client.collections.create(
-                self._collection_name,
+                name,
                 vector_config=Configure.Vectors.self_provided(),
                 # index_null_state is required for Filter(...).is_none(True), which
                 # the retrieval-scoping filter in search() depends on. It can only
@@ -72,28 +92,93 @@ class WeaviateStore:
 
         # Collection already exists (e.g. from before workspace_id/conversation_id
         # existed) - add any properties it's missing rather than erroring.
-        collection = self._client.collections.get(self._collection_name)
+        collection = self._client.collections.get(name)
         existing_names = {prop.name for prop in collection.config.get().properties}
         for prop in properties:
             if prop.name not in existing_names:
                 collection.config.add_property(prop)
 
-    async def reset_collection(self) -> None:
-        """Drops and recreates the collection from scratch. Weaviate locks a
-        collection's vector index to whichever dimension its first inserted
-        object had - deleting individual documents' chunks (delete_chunks_
-        for_document) can't fix a platform-wide embedding_provider switch to
-        a different dimension as long as any other still-unprocessed
-        document's old-dimension vectors remain in the same shared
-        collection (see the comment in upsert_chunks). Called once, up
-        front, by Rebuild Index - not per document."""
+    async def create_rebuild_collection(self) -> str:
+        """An empty collection for Rebuild Index to fill, leaving the one in use
+        untouched. Weaviate fixes a collection's vector size at its first
+        insert, so switching to an embedding model of another size needs a new
+        collection anyway."""
 
-        def _drop() -> None:
-            if self._client.collections.exists(self._collection_name):
-                self._client.collections.delete(self._collection_name)
+        def _create() -> str:
+            active = self.active_collection_name()
+            # Leftovers of a rebuild that was interrupted before it could clean up.
+            leftover = re.compile(rf"^{re.escape(self._collection_name)}_[0-9a-f]{{8}}$", re.IGNORECASE)
+            for existing in self._client.collections.list_all(simple=True):
+                if existing != active and leftover.match(existing):
+                    self._client.collections.delete(existing)
+            name = f"{self._collection_name}_{uuid.uuid4().hex[:8]}"
+            self.ensure_schema(name)
+            return name
 
-        await asyncio.to_thread(_drop)
-        await asyncio.to_thread(self.ensure_schema)
+        self._rebuild_name = await asyncio.to_thread(_create)
+        return self._rebuild_name
+
+    async def activate_collection(self, name: str) -> None:
+        """Switches reads and writes to a rebuilt collection, then drops the one
+        it replaces."""
+
+        def _activate() -> None:
+            previous = self.active_collection_name()
+            if self._client.alias.get(alias_name=self._alias_name) is None:
+                self._client.alias.create(alias_name=self._alias_name, target_collection=name)
+            else:
+                self._client.alias.update(alias_name=self._alias_name, new_target_collection=name)
+            # The switch must be confirmed before anything is deleted.
+            if self.active_collection_name().lower() != name.lower():
+                raise RuntimeError(f"Could not switch the index to collection {name}")
+            if previous.lower() != name.lower() and self._client.collections.exists(previous):
+                self._client.collections.delete(previous)
+
+        await asyncio.to_thread(_activate)
+        self._rebuild_name = None
+
+    async def discard_collection(self, name: str) -> None:
+        """Drops an unfinished rebuild; never the collection in use."""
+
+        def _discard() -> None:
+            if self.active_collection_name().lower() != name.lower():
+                self._client.collections.delete(name)
+
+        self._rebuild_name = None
+        await asyncio.to_thread(_discard)
+
+    async def fetch_all_chunks(
+        self, document_id: str, include_vector: bool = False
+    ) -> list[dict[str, object]]:
+        """Every stored chunk of a document in reading order, read from the
+        collection in use. With include_vector, each also has "vector"."""
+
+        def _fetch() -> list[dict[str, object]]:
+            collection = self._collection()
+            chunks: list[dict[str, object]] = []
+            start = 0
+            while True:
+                response = collection.query.fetch_objects(
+                    filters=Filter.by_property("document_id").equal(document_id)
+                    & Filter.by_property("chunk_index").greater_or_equal(start)
+                    & Filter.by_property("chunk_index").less_than(start + _FETCH_PAGE_SIZE),
+                    return_properties=_RETURN_PROPERTIES,
+                    include_vector=include_vector,
+                    # Room for duplicates left by an upload processed twice.
+                    limit=_FETCH_PAGE_SIZE * 4,
+                )
+                if not response.objects:
+                    break
+                for obj in response.objects:
+                    item = {**obj.properties, "id": str(obj.uuid)}
+                    if include_vector:
+                        item["vector"] = obj.vector["default"]
+                    chunks.append(item)
+                start += _FETCH_PAGE_SIZE
+            unique = {int(item["chunk_index"]): item for item in chunks}  # type: ignore[call-overload]
+            return [unique[index] for index in sorted(unique)]
+
+        return await asyncio.to_thread(_fetch)
 
     async def upsert_chunks(
         self,
@@ -108,12 +193,15 @@ class WeaviateStore:
         sections: list[str | None],
         page_labels: list[str | None] | None = None,
         parent_keys: list[str | None] | None = None,
+        collection_name: str | None = None,
     ) -> None:
+        """Stores a document's chunks - in the collection in use, unless a
+        rebuild names the one it is filling."""
         labels = page_labels or [None] * len(chunks)
         parents = parent_keys or [None] * len(chunks)
 
         def _upsert() -> None:
-            collection = self._client.collections.get(self._collection_name)
+            collection = self._collection(collection_name)
             with collection.batch.dynamic() as batch:
                 for index, (chunk, vector, page, section, label, parent) in enumerate(
                     zip(chunks, vectors, pages, sections, labels, parents, strict=True)
@@ -161,7 +249,7 @@ class WeaviateStore:
             return []
 
         def _fetch() -> list[dict[str, object]]:
-            collection = self._client.collections.get(self._collection_name)
+            collection = self._collection()
             response = collection.query.fetch_objects(
                 filters=Filter.by_property("document_id").equal(document_id)
                 & Filter.by_property("chunk_index").contains_any(chunk_indices),
@@ -178,7 +266,7 @@ class WeaviateStore:
         widen a matched chunk to its whole section for the answering prompt."""
 
         def _fetch() -> list[dict[str, object]]:
-            collection = self._client.collections.get(self._collection_name)
+            collection = self._collection()
             response = collection.query.fetch_objects(
                 filters=Filter.by_property("document_id").equal(document_id)
                 & Filter.by_property("parent_key").equal(parent_key),
@@ -198,10 +286,11 @@ class WeaviateStore:
         logger.info("DELETE CHUNKS request: document_id=%s", document_id)
 
         def _delete() -> int:
-            collection = self._client.collections.get(self._collection_name)
-            result = collection.data.delete_many(
-                where=Filter.by_property("document_id").equal(document_id)
-            )
+            where = Filter.by_property("document_id").equal(document_id)
+            result = self._collection().data.delete_many(where=where)
+            # A rebuild under way may already have copied this document.
+            if self._rebuild_name is not None:
+                self._collection(self._rebuild_name).data.delete_many(where=where)
             return result.successful
 
         deleted_count = await asyncio.to_thread(_delete)
@@ -231,14 +320,26 @@ class WeaviateStore:
         )
 
         def _search() -> list[dict[str, object]]:
-            collection = self._client.collections.get(self._collection_name)
-            response = collection.query.near_vector(
-                near_vector=query_vector,
-                limit=top_k,
-                filters=self._scope_filter(workspace_id, conversation_id),
-                return_properties=_RETURN_PROPERTIES,
-                return_metadata=MetadataQuery(distance=True),
-            )
+            collection = self._collection()
+            try:
+                response = collection.query.near_vector(
+                    near_vector=query_vector,
+                    limit=top_k,
+                    filters=self._scope_filter(workspace_id, conversation_id),
+                    return_properties=_RETURN_PROPERTIES,
+                    return_metadata=MetadataQuery(distance=True),
+                )
+            except WeaviateQueryError as exc:
+                if _DIMENSION_MISMATCH not in str(exc):
+                    raise
+                # The embedding model was changed and the index not yet rebuilt:
+                # keyword search still works, so don't fail the whole answer.
+                logger.warning(
+                    "VECTOR SEARCH skipped: the index was built with a different embedding model "
+                    "- run Rebuild Index (%s)",
+                    exc,
+                )
+                return []
             return [
                 {
                     **obj.properties,
@@ -276,7 +377,7 @@ class WeaviateStore:
         )
 
         def _search() -> list[dict[str, object]]:
-            collection = self._client.collections.get(self._collection_name)
+            collection = self._collection()
             response = collection.query.bm25(
                 query=query_text,
                 limit=top_k,

@@ -4,6 +4,7 @@ import asyncio
 
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
 from app.services.embeddings.ollama import OllamaEmbeddings
+from app.services.embeddings.openai_compatible import OpenAICompatibleEmbeddings
 from app.services.embeddings.sentence_transformer import SentenceTransformerEmbeddings
 from app.services.embeddings.voyage import VoyageEmbeddings
 from app.services.rag_settings import get_runtime_settings
@@ -57,8 +58,18 @@ async def get_embeddings() -> EmbeddingProvider:
                 settings.embedding_base_url,
                 settings.embedding_api_key,
             )
+        elif settings.embedding_base_url:
+            raw_instance = await asyncio.to_thread(
+                OpenAICompatibleEmbeddings,
+                settings.embedding_model,
+                settings.embedding_base_url,
+                settings.embedding_api_key,
+            )
         else:
-            raise ValueError(f"Unsupported embedding provider: {settings.embedding_provider}")
+            raise ValueError(
+                f"Unsupported embedding provider: {settings.embedding_provider} (set its host URL to use "
+                "it as an OpenAI-compatible API)"
+            )
         # Wrapped once here, the only place a provider is ever constructed -
         # every embed() call site (query embedding, multi-query variants,
         # comparison entities, document ingestion, semantic chunking) gets

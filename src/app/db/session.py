@@ -7,7 +7,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core.config import get_settings
 
 settings = get_settings()
-engine = create_async_engine(settings.database_url, echo=False)
+# pool_pre_ping: replace connections that died while idle (a database restart)
+# instead of failing the next request with them.
+engine = create_async_engine(settings.database_url, echo=False, pool_pre_ping=True)
 async_session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
 # Arbitrary fixed int64 key identifying this app's startup-seeding critical

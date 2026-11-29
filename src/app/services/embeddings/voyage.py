@@ -49,7 +49,7 @@ class VoyageEmbeddings(EmbeddingProvider):
         )
         self._model = model
         self._client = httpx.AsyncClient(
-            base_url=resolved_base_url,
+            base_url=resolved_base_url.rstrip("/").removesuffix("/embeddings"),
             headers={"Authorization": f"Bearer {key}"},
             timeout=60.0,
         )

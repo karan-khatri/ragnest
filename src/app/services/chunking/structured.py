@@ -324,6 +324,12 @@ def _chunk_section(key: tuple[str, ...], items: list[Element]) -> list[Element]:
     return merged
 
 
+def embedding_text(text: str, section: str | None) -> str:
+    """What gets embedded for a structured chunk: its section path, then its
+    text. Rebuild Index uses it to re-embed stored chunks the same way."""
+    return f"{section}\n\n{text}" if section else text
+
+
 def build_structured_chunks(elements: list[Element]) -> list[Chunk]:
     cleaner = _CodeCleaner()
     rows = _join_code_items(elements, cleaner)
@@ -336,7 +342,7 @@ def build_structured_chunks(elements: list[Element]) -> list[Chunk]:
                     text=raw["text"],
                     page=raw["page_start"],
                     section=crumb or None,
-                    embed_text=(crumb + "\n\n" + raw["text"]) if crumb else None,
+                    embed_text=embedding_text(raw["text"], crumb) if crumb else None,
                     page_end=raw["page_end"],
                     kind=raw["type"],
                     parent_key=f"s{section_number:04d}",

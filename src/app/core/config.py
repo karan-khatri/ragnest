@@ -42,8 +42,10 @@ class Settings(BaseSettings):
     weaviate_grpc_port: int = 50051
     weaviate_collection_name: str = "PdfChunk"
 
+    # Default host for "ollama" providers that don't set their own base_url.
+    # Which models exist is not configured here: admins register providers at
+    # runtime (see services/rag_settings.py) and nothing is preseeded.
     ollama_base_url: str = "http://localhost:11434"
-    ollama_embedding_model: str = "mxbai-embed-large"
 
     pdf_max_upload_mb: int = 50
     chunk_size: int = 1000
@@ -51,23 +53,15 @@ class Settings(BaseSettings):
     chunking_strategy: str = "char"  # "char" | "semantic"
     semantic_chunk_similarity_threshold: float = 0.6
 
-    embedding_provider: str = "ollama"  # "ollama" | "sentence_transformers"
-    st_embedding_model: str = "BAAI/bge-base-en-v1.5"
-
-    reranker_provider: str = "cross_encoder"  # "cross_encoder" | "none"
-
     jwt_secret_key: str = INSECURE_DEFAULT_JWT_SECRET
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 30
     jwt_refresh_token_expire_days: int = 30
 
-    llm_provider: str = "ollama"
-    llm_model: str = "llama3.2"
     llm_temperature: float = 0.7
     llm_request_timeout_seconds: float = 3000.0
     rag_top_k: int = 5
     rag_candidate_pool_size: int = 40
-    rag_reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
     grok_api_key: str = ""
     grok_base_url: str = "https://api.x.ai/v1"
@@ -93,8 +87,10 @@ class Settings(BaseSettings):
     parent_context_max_chunks: int = 3
     parent_context_max_chars: int = 6000
 
+    # extra="ignore": an existing .env may still carry settings that have since
+    # been removed (LLM_PROVIDER, LLM_MODEL, ...) - those must not stop boot.
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", case_sensitive=False)
+        env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="ignore")
 
 
 @lru_cache

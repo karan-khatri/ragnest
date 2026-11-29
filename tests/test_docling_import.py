@@ -124,6 +124,7 @@ async def test_ingest_parsed_document_embeds_section_prefixed_text_and_stores() 
     embedder.embed_documents = AsyncMock(side_effect=lambda texts: [[0.1, 0.2] for _ in texts])
     store = MagicMock()
     store.upsert_chunks = AsyncMock()
+    store.delete_chunks_for_document = AsyncMock()
     runtime = MagicMock(index_config_id="ic", pipeline_id="pl")
 
     with (
