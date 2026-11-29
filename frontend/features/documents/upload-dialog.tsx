@@ -13,38 +13,81 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { Progress } from "@/components/ui/progress"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useWorkspaceStore } from "@/features/workspaces/store"
 
-import { useInvalidateDocuments, usePresignUploads } from "./api"
-import { MAX_UPLOAD_SIZE_MB, uploadFileToS3, validatePdfFile } from "./upload"
+import { type Parser, useInvalidateDocuments, usePresignUploads, useUploadParsedZip } from "./api"
+import { isZipFile, MAX_UPLOAD_SIZE_MB, uploadFileToS3, validatePdfFile, validateParsedZip } from "./upload"
+
+const PARSERS: { value: Parser; label: string; description: string }[] = [
+  { value: "pymupdf", label: "Standard", description: "The PDF is processed as soon as it's uploaded." },
+  {
+    value: "docling",
+    label: "Docling (parsed ZIP)",
+    description:
+      "For large or complex documents parsed with Docling outside the app. Add the PDF and its parsed ZIP together, or add the PDF now and upload the ZIP from the document list later.",
+  },
+]
 
 interface FileEntry {
   file: File
-  status: "invalid" | "queued" | "uploading" | "done" | "error"
+  status: "queued" | "uploading" | "done" | "error"
   progress: number
   error?: string
+}
+
+/** Why a queued file can't be uploaded as things stand, or null. Worked out on
+ * each render because it depends on the parser and on the other files. */
+function queuedProblem(entry: FileEntry, entries: FileEntry[], parser: Parser): string | null {
+  if (!isZipFile(entry.file)) return validatePdfFile(entry.file)
+  if (parser !== "docling") return "Set the parser to Docling to upload a parsed ZIP."
+
+  const invalid = validateParsedZip(entry.file)
+  if (invalid) return invalid
+  const queued = entries.filter((e) => e.status === "queued")
+  if (queued.find((e) => isZipFile(e.file)) !== entry) return "Only one parsed ZIP per upload."
+  const pdfs = queued.filter((e) => !isZipFile(e.file) && validatePdfFile(e.file) === null)
+  if (pdfs.length === 0) {
+    return "Add the original PDF too. If it's already uploaded, use “Upload parsed ZIP” on its row."
+  }
+  if (pdfs.length > 1) return "A parsed ZIP goes with one PDF. Remove the other PDFs."
+  return null
 }
 
 export function UploadDialog() {
   const [open, setOpen] = useState(false)
   const [entries, setEntries] = useState<FileEntry[]>([])
   const [isUploading, setIsUploading] = useState(false)
+  const [parser, setParser] = useState<Parser>("pymupdf")
   const inputRef = useRef<HTMLInputElement>(null)
   const activeWorkspaceId = useWorkspaceStore((state) => state.activeWorkspaceId)
   const presignUploads = usePresignUploads()
   const invalidateDocuments = useInvalidateDocuments()
+  const uploadParsedZip = useUploadParsedZip()
 
   function addFiles(fileList: FileList | File[]) {
-    const newEntries: FileEntry[] = Array.from(fileList).map((file) => {
-      const validationError = validatePdfFile(file)
-      return {
-        file,
-        status: validationError ? "invalid" : "queued",
-        progress: 0,
-        error: validationError ?? undefined,
-      }
-    })
+    const files = Array.from(fileList)
+    // A ZIP only means one thing here, so select its parser rather than reject it.
+    if (files.some(isZipFile)) setParser("docling")
+    const newEntries: FileEntry[] = files.map((file) => ({ file, status: "queued", progress: 0 }))
     setEntries((prev) => [...prev, ...newEntries])
+  }
+
+  function updateEntry(index: number, changes: Partial<FileEntry>) {
+    setEntries((prev) => prev.map((e, i) => (i === index ? { ...e, ...changes } : e)))
+  }
+
+  /** Sends one file, tracking its row. Resolves false if it failed. */
+  async function send(index: number, upload: (onProgress: (percent: number) => void) => Promise<void>) {
+    updateEntry(index, { status: "uploading" })
+    try {
+      await upload((progress) => updateEntry(index, { progress }))
+      updateEntry(index, { status: "done", progress: 100 })
+      return true
+    } catch (err) {
+      updateEntry(index, { status: "error", error: err instanceof Error ? err.message : "Upload failed" })
+      return false
+    }
   }
 
   function removeEntry(index: number) {
@@ -57,45 +100,44 @@ export function UploadDialog() {
   }
 
   async function startUpload() {
-    const queuedIndexes = entries
+    const ready = entries
       .map((entry, index) => ({ entry, index }))
-      .filter(({ entry }) => entry.status === "queued")
+      .filter(({ entry }) => entry.status === "queued" && !queuedProblem(entry, entries, parser))
+    const pdfs = ready.filter(({ entry }) => !isZipFile(entry.file))
+    const zip = ready.find(({ entry }) => isZipFile(entry.file))
 
-    if (queuedIndexes.length === 0 || !activeWorkspaceId) return
+    if (pdfs.length === 0 || !activeWorkspaceId) return
 
     setIsUploading(true)
     try {
       const presigned = await presignUploads.mutateAsync({
         workspaceId: activeWorkspaceId,
-        fileNames: queuedIndexes.map(({ entry }) => entry.file.name),
+        fileNames: pdfs.map(({ entry }) => entry.file.name),
+        parser,
       })
 
-      await Promise.all(
-        queuedIndexes.map(async ({ entry, index }, i) => {
-          const upload = presigned[i]
-          setEntries((prev) =>
-            prev.map((e, ei) => (ei === index ? { ...e, status: "uploading" } : e)),
-          )
-          try {
-            await uploadFileToS3(upload.upload_url, upload.upload_fields, entry.file, (percent) => {
-              setEntries((prev) =>
-                prev.map((e, ei) => (ei === index ? { ...e, progress: percent } : e)),
-              )
-            })
-            setEntries((prev) =>
-              prev.map((e, ei) => (ei === index ? { ...e, status: "done", progress: 100 } : e)),
-            )
-          } catch (err) {
-            setEntries((prev) =>
-              prev.map((e, ei) =>
-                ei === index
-                  ? { ...e, status: "error", error: err instanceof Error ? err.message : "Upload failed" }
-                  : e,
-              ),
-            )
-          }
-        }),
+      const sent = await Promise.all(
+        pdfs.map(({ entry, index }, i) =>
+          send(index, (onProgress) =>
+            uploadFileToS3(presigned[i].upload_url, presigned[i].upload_fields, entry.file, onProgress),
+          ),
+        ),
       )
+
+      // The ZIP goes second: processing it needs the PDF to be in storage.
+      if (zip) {
+        if (sent[0]) {
+          await send(zip.index, (onProgress) =>
+            uploadParsedZip.mutateAsync({
+              documentId: presigned[0].document_id,
+              file: zip.entry.file,
+              onProgress,
+            }),
+          )
+        } else {
+          updateEntry(zip.index, { status: "error", error: "Not sent, because the PDF failed to upload." })
+        }
+      }
 
       invalidateDocuments()
     } catch (err) {
@@ -116,10 +158,17 @@ export function UploadDialog() {
     setOpen(next)
     if (!next) {
       setEntries([])
+      setParser("pymupdf")
     }
   }
 
-  const hasQueuedFiles = entries.some((e) => e.status === "queued")
+  const problems = entries.map((e) => (e.status === "queued" ? queuedProblem(e, entries, parser) : null))
+  // A ZIP that can't go blocks the upload: sending just the PDF would silently
+  // leave the ZIP behind.
+  const blockedZip = entries.some((e, i) => problems[i] !== null && isZipFile(e.file))
+  const canUpload =
+    !blockedZip && entries.some((e, i) => e.status === "queued" && problems[i] === null)
+  const selectedParser = PARSERS.find((option) => option.value === parser) ?? PARSERS[0]
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -133,11 +182,34 @@ export function UploadDialog() {
       />
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Upload PDFs</DialogTitle>
+          <DialogTitle>Upload documents</DialogTitle>
           <DialogDescription>
             Up to {MAX_UPLOAD_SIZE_MB}MB per file. You can select multiple files at once.
           </DialogDescription>
         </DialogHeader>
+
+        <div className="mb-3 flex flex-col gap-1.5">
+          <span id="parser-label" className="text-sm font-medium text-foreground">
+            Parser
+          </span>
+          <Select
+            items={PARSERS.map(({ value, label }) => ({ value, label }))}
+            value={parser}
+            onValueChange={(v) => (v === "pymupdf" || v === "docling") && setParser(v)}
+          >
+            <SelectTrigger aria-labelledby="parser-label" disabled={isUploading}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {PARSERS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">{selectedParser.description}</p>
+        </div>
 
         <div
           onDragOver={(e) => e.preventDefault()}
@@ -147,12 +219,13 @@ export function UploadDialog() {
         >
           <Upload className="size-6 text-muted-foreground" aria-hidden="true" />
           <p className="text-sm text-muted-foreground">
-            Drag and drop PDFs here, or <span className="text-primary">browse</span>
+            {parser === "docling" ? "Drag and drop the PDF and its parsed ZIP here" : "Drag and drop PDFs here"}, or{" "}
+            <span className="text-primary">browse</span>
           </p>
           <input
             ref={inputRef}
             type="file"
-            accept="application/pdf,.pdf"
+            accept="application/pdf,.pdf,.zip,application/zip"
             multiple
             className="hidden"
             onChange={(e) => {
@@ -171,10 +244,10 @@ export function UploadDialog() {
               >
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-medium text-foreground">{entry.file.name}</p>
-                  {entry.status === "invalid" || entry.status === "error" ? (
+                  {problems[index] || entry.status === "error" ? (
                     <p className="flex items-center gap-1 text-xs text-destructive">
-                      <AlertCircle className="size-3" aria-hidden="true" />
-                      {entry.error}
+                      <AlertCircle className="size-3 shrink-0" aria-hidden="true" />
+                      {problems[index] ?? entry.error}
                     </p>
                   ) : entry.status === "uploading" ? (
                     <Progress value={entry.progress} className="mt-1" />
@@ -185,7 +258,7 @@ export function UploadDialog() {
                     </p>
                   ) : null}
                 </div>
-                {entry.status === "queued" || entry.status === "invalid" ? (
+                {entry.status === "queued" ? (
                   <Button
                     type="button"
                     variant="ghost"
@@ -203,7 +276,7 @@ export function UploadDialog() {
 
         <Button
           className="mt-4 gap-2"
-          disabled={!hasQueuedFiles}
+          disabled={!canUpload}
           loading={isUploading}
           loadingText="Uploading…"
           onClick={() => void startUpload()}

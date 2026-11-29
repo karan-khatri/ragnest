@@ -8,11 +8,14 @@ import { Card, CardContent } from "@/components/ui/card"
 import { QueryError } from "@/components/ui/query-error"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useDocument } from "@/features/documents/api"
+import { ParsedZipUpload } from "@/features/documents/parsed-zip-upload"
+import { useCanManageDocument } from "@/features/documents/permissions"
 import { DocumentStatusBadge } from "@/features/documents/status-badge"
 
 export default function DocumentDetailPage() {
   const params = useParams<{ documentId: string }>()
   const { data: document, isLoading, error } = useDocument(params.documentId)
+  const canManageDocument = useCanManageDocument(document?.workspace_id ?? null)
 
   return (
     <div className="mx-auto w-full max-w-2xl px-6 py-8">
@@ -44,6 +47,7 @@ export default function DocumentDetailPage() {
                   <DocumentStatusBadge status={document.status} />
                 </div>
               </div>
+              <ParsedZipUpload document={document} canManage={canManageDocument(document)} />
             </div>
 
             <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border pt-4 text-sm">

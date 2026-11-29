@@ -9,25 +9,18 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { QueryError } from "@/components/ui/query-error"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { useAuthStore } from "@/features/auth/store"
-import { useWorkspaceMembers } from "@/features/workspaces/api"
 import { useWorkspaceStore } from "@/features/workspaces/store"
 import { formatRelativeTime } from "@/lib/utils"
 
 import { type DocumentStatus, useDeleteDocument, useDocuments } from "./api"
+import { ParsedZipUpload } from "./parsed-zip-upload"
+import { useCanManageDocument } from "./permissions"
 import { DocumentStatusBadge } from "./status-badge"
 
 export function DocumentList() {
-  const currentUser = useAuthStore((state) => state.user)
   const activeWorkspaceId = useWorkspaceStore((state) => state.activeWorkspaceId)
   const { data: documents, isLoading, error } = useDocuments(activeWorkspaceId)
-  // Fetched once for the whole list (not per row) to know whether I can
-  // delete documents I didn't upload myself in this workspace.
-  const { data: members } = useWorkspaceMembers(activeWorkspaceId)
-  const canDeleteAnyDocument =
-    (members?.find((m) => m.user_id === currentUser?.id)?.permissions ?? []).includes(
-      "workspace.documents.delete",
-    )
+  const canManageDocument = useCanManageDocument(activeWorkspaceId)
 
   if (isLoading) {
     return (
@@ -75,7 +68,7 @@ export function DocumentList() {
             <DocumentRow
               key={document.id}
               document={document}
-              canDelete={document.user_id === currentUser?.id || canDeleteAnyDocument}
+              canManage={canManageDocument(document)}
             />
           ))}
         </TableBody>
@@ -86,10 +79,10 @@ export function DocumentList() {
 
 function DocumentRow({
   document,
-  canDelete,
+  canManage,
 }: {
   readonly document: DocumentStatus
-  readonly canDelete: boolean
+  readonly canManage: boolean
 }) {
   const deleteDocument = useDeleteDocument()
 
@@ -109,30 +102,33 @@ function DocumentRow({
       </TableCell>
       <TableCell className="text-muted-foreground">{formatRelativeTime(document.created_at)}</TableCell>
       <TableCell className="text-right">
-        {canDelete ? (
-          <ConfirmDialog
-            trigger={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="text-muted-foreground hover:text-destructive"
-                aria-label={`Delete ${document.original_filename}`}
-              >
-                <Trash2 className="size-4" aria-hidden="true" />
-              </Button>
-            }
-            title="Delete document?"
-            description={`"${document.original_filename}" will be permanently removed from storage and search. This can't be undone.`}
-            onConfirm={async () => {
-              try {
-                await deleteDocument.mutateAsync(document.id)
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Could not delete document")
-                throw err
+        <div className="flex items-center justify-end gap-2">
+          <ParsedZipUpload document={document} canManage={canManage} />
+          {canManage ? (
+            <ConfirmDialog
+              trigger={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:text-destructive"
+                  aria-label={`Delete ${document.original_filename}`}
+                >
+                  <Trash2 className="size-4" aria-hidden="true" />
+                </Button>
               }
-            }}
-          />
-        ) : null}
+              title="Delete document?"
+              description={`"${document.original_filename}" will be permanently removed from storage and search. This can't be undone.`}
+              onConfirm={async () => {
+                try {
+                  await deleteDocument.mutateAsync(document.id)
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Could not delete document")
+                  throw err
+                }
+              }}
+            />
+          ) : null}
+        </div>
       </TableCell>
     </TableRow>
   )

@@ -10,6 +10,19 @@ export function validatePdfFile(file: File): string | null {
   return null
 }
 
+export function isZipFile(file: File): boolean {
+  return file.name.toLowerCase().endsWith(".zip")
+}
+
+/** The parsed output of a Docling document. Same size limit as the PDF - the
+ * backend presigns both with PDF_MAX_UPLOAD_MB. */
+export function validateParsedZip(file: File): string | null {
+  if (!isZipFile(file)) return "Only ZIP files are supported."
+  if (file.size > MAX_UPLOAD_SIZE_BYTES) return `File exceeds the ${MAX_UPLOAD_SIZE_MB}MB limit.`
+  if (file.size === 0) return "File is empty."
+  return null
+}
+
 /**
  * Uploads a file directly to S3 using a presigned POST. Uses XMLHttpRequest
  * (not fetch) because it's the only browser API that reports upload progress.
