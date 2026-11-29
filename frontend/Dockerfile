@@ -19,6 +19,9 @@ RUN pnpm run build
 FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
+# The standalone server binds to $HOSTNAME, which Docker sets to the container
+# ID - that skips loopback, so the localhost healthcheck below could never pass.
+ENV HOSTNAME=0.0.0.0
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
