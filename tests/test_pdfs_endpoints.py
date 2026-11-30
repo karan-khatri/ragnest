@@ -305,3 +305,83 @@ async def test_listing_says_when_a_parsed_zip_is_waiting_to_be_processed() -> No
         await update_status(document_id, "awaiting_parse")
         storage.object_modified_at.side_effect = ConnectionError("storage is down")
         assert flags() == [False, False]
+
+
+def _file_storage() -> MagicMock:
+    storage = MagicMock()
+    storage.object_modified_at = AsyncMock(return_value=datetime.now(UTC))
+    storage.presign_get = MagicMock(return_value="http://files.local/signed")
+    return storage
+
+
+def _presign_one(client: TestClient, headers: dict[str, str], url: str, body: dict) -> str:
+    return client.post(url, json=body, headers=headers).json()["data"][0]["document_id"]
+
+
+def test_a_workspace_member_gets_a_link_to_read_a_document_and_a_stranger_does_not() -> None:
+    client = TestClient(app)
+    owner = {"Authorization": f"Bearer {_register_and_login(client, 'reader-owner@example.com')}"}
+    stranger = {"Authorization": f"Bearer {_register_and_login(client, 'reader-stranger@example.com')}"}
+    workspace_id = _personal_workspace_id(client, owner)
+    document_id = _presign_one(
+        client, owner, "/api/v1/pdfs/presign", {"workspace_id": workspace_id, "file_names": ["read.pdf"]}
+    )
+    storage = _file_storage()
+
+    with patch("app.api.v1.endpoints.pdfs.get_storage", return_value=storage):
+        response = client.get(f"/api/v1/pdfs/{document_id}/file", headers=owner)
+        denied = client.get(f"/api/v1/pdfs/{document_id}/file", headers=stranger)
+        anonymous = client.get(f"/api/v1/pdfs/{document_id}/file")
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "document_id": document_id,
+        "file_name": "read.pdf",
+        "url": "http://files.local/signed",
+    }
+    storage.presign_get.assert_called_once_with(f"uploads/{document_id}/read.pdf")
+    assert (denied.status_code, anonymous.status_code) == (404, 401)
+
+
+def test_no_link_for_a_deleted_document_or_a_missing_file() -> None:
+    client = TestClient(app)
+    owner = {"Authorization": f"Bearer {_register_and_login(client, 'reader-gone@example.com')}"}
+    workspace_id = _personal_workspace_id(client, owner)
+    document_id = _presign_one(
+        client, owner, "/api/v1/pdfs/presign", {"workspace_id": workspace_id, "file_names": ["gone.pdf"]}
+    )
+    storage = _file_storage()
+    storage.object_modified_at.return_value = None
+
+    with patch("app.api.v1.endpoints.pdfs.get_storage", return_value=storage):
+        missing = client.get(f"/api/v1/pdfs/{document_id}/file", headers=owner)
+    assert missing.status_code == 404
+    assert "no longer in storage" in missing.json()["message"]
+
+    patch_storage, patch_vector_store, _, _ = _mock_document_deletion_infra()
+    with patch_storage, patch_vector_store:
+        client.delete(f"/api/v1/pdfs/{document_id}", headers=owner)
+    storage.object_modified_at.return_value = datetime.now(UTC)
+    with patch("app.api.v1.endpoints.pdfs.get_storage", return_value=storage):
+        assert client.get(f"/api/v1/pdfs/{document_id}/file", headers=owner).status_code == 404
+    storage.presign_get.assert_not_called()
+
+
+def test_a_chat_attachment_can_only_be_read_by_the_chat_owner() -> None:
+    client = TestClient(app)
+    owner = {"Authorization": f"Bearer {_register_and_login(client, 'attach-owner@example.com')}"}
+    _register_and_login(client, "attach-member@example.com")
+    team = client.post("/api/v1/workspaces", json={"name": "Team"}, headers=owner).json()["data"]["id"]
+    client.post(
+        f"/api/v1/workspaces/{team}/members", json={"email": "attach-member@example.com"}, headers=owner
+    )
+    member = {"Authorization": f"Bearer {_register_and_login(client, 'attach-member@example.com')}"}
+    conversation = client.post("/api/v1/conversations", json={"workspace_id": team}, headers=owner)
+    conversation_id = conversation.json()["data"]["id"]
+    document_id = _presign_one(
+        client, owner, f"/api/v1/conversations/{conversation_id}/pdfs/presign", {"file_names": ["mine.pdf"]}
+    )
+
+    with patch("app.api.v1.endpoints.pdfs.get_storage", return_value=_file_storage()):
+        assert client.get(f"/api/v1/pdfs/{document_id}/file", headers=owner).status_code == 200
+        assert client.get(f"/api/v1/pdfs/{document_id}/file", headers=member).status_code == 404

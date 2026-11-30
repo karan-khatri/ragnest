@@ -30,6 +30,9 @@ class Citation(BaseModel):
     score: float
     url: str | None = None  # set for web results; None for document citations
     page_label: str | None = None  # the page number printed in the book, when known
+    # Absent on web results and on answers saved before sources could be opened.
+    document_id: str | None = None
+    passage: str | None = None
 
 
 class MessageResponse(BaseModel):

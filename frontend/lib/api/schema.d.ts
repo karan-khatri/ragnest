@@ -287,6 +287,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pdfs/{document_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a short-lived link to read a document's PDF */
+        get: operations["get_pdf_file_api_v1_pdfs__document_id__file_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/conversations/{conversation_id}/pdfs/presign": {
         parameters: {
             query?: never;
@@ -542,7 +559,7 @@ export interface paths {
         /** Get the current/last index rebuild job's status (requires platform.rag_settings.manage) */
         get: operations["get_rebuild_index_status_endpoint_api_v1_admin_rag_settings_rebuild_index_get"];
         put?: never;
-        /** Reprocess every document under the currently active indexing settings (requires platform.rag_settings.manage) */
+        /** Rebuild the search index under the active indexing settings, keeping the old one until it succeeds (requires platform.rag_settings.manage) */
         post: operations["start_rebuild_index_endpoint_api_v1_admin_rag_settings_rebuild_index_post"];
         delete?: never;
         options?: never;
@@ -701,6 +718,24 @@ export interface components {
             /** Message */
             message: string;
             data?: components["schemas"]["ConversationResponse"] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[DocumentFile] */
+        APIResponse_DocumentFile_: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            data?: components["schemas"]["DocumentFile"] | null;
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
@@ -1298,6 +1333,10 @@ export interface components {
             url?: string | null;
             /** Page Label */
             page_label?: string | null;
+            /** Document Id */
+            document_id?: string | null;
+            /** Passage */
+            passage?: string | null;
         };
         /** ConversationDetail */
         ConversationDetail: {
@@ -1417,6 +1456,18 @@ export interface components {
              * @default []
              */
             permissions: string[];
+        };
+        /**
+         * DocumentFile
+         * @description A short-lived link to a document's PDF, for the in-app reader.
+         */
+        DocumentFile: {
+            /** Document Id */
+            document_id: string;
+            /** File Name */
+            file_name: string;
+            /** Url */
+            url: string;
         };
         /** DocumentStatus */
         DocumentStatus: {
@@ -2603,6 +2654,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["APIResponse_NoneType_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_pdf_file_api_v1_pdfs__document_id__file_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_DocumentFile_"];
                 };
             };
             /** @description Validation Error */

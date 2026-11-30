@@ -438,3 +438,16 @@ def test_citation_carries_the_printed_page_label() -> None:
     assert citation_to_dict(citation)["page_label"] == "219"
     [plain] = _build_citations([{"filename": "a.pdf", "page": 1, "section": None, "score": 0.1}])
     assert "page_label" not in citation_to_dict(plain)
+
+
+def test_citation_records_its_document_and_passage_for_the_reader() -> None:
+    from app.services.rag import _build_citations, citation_to_dict
+
+    [citation] = _build_citations(
+        [{"document_id": "doc-1", "filename": "a.pdf", "page": 2, "section": None, "score": 0.5, "text": "words"}]
+    )
+    stored = citation_to_dict(citation)
+    assert (stored["document_id"], stored["passage"]) == ("doc-1", "words")
+
+    [bare] = _build_citations([{"filename": "a.pdf", "page": 1, "section": None, "score": 0.1}])
+    assert {"document_id", "passage"}.isdisjoint(citation_to_dict(bare))

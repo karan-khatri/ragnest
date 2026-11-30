@@ -63,7 +63,9 @@ class S3Storage:
                         "AllowedOrigins": ["*"],
                         "AllowedMethods": ["GET", "PUT", "POST", "HEAD"],
                         "AllowedHeaders": ["*"],
-                        "ExposeHeaders": ["ETag"],
+                        # The range headers let the PDF reader fetch a large
+                        # file in pieces instead of all at once.
+                        "ExposeHeaders": ["ETag", "Accept-Ranges", "Content-Length", "Content-Range"],
                         "MaxAgeSeconds": 3000,
                     }
                 ]
@@ -90,6 +92,14 @@ class S3Storage:
                 ["content-length-range", 1, max_size_bytes],
             ],
             ExpiresIn=3600,
+        )
+
+    def presign_get(self, key: str, expires_in: int = 3600) -> str:
+        """A link the browser can read the object with, valid for a limited time."""
+        return self._presign_client.generate_presigned_url(  # type: ignore[no-any-return]
+            "get_object",
+            Params={"Bucket": self._bucket, "Key": key, "ResponseContentDisposition": "inline"},
+            ExpiresIn=expires_in,
         )
 
     async def get_object_bytes(self, key: str) -> bytes:

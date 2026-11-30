@@ -220,6 +220,8 @@ def test_send_message_streams_citations_event_and_persists_them() -> None:
             "score": 0.94,
             "url": None,
             "page_label": None,
+            "document_id": None,
+            "passage": None,
         }
     ]
     assert assistant_message["llm_provider"] == "ollama"

@@ -91,12 +91,18 @@ class Citation:
     score: float
     url: str | None = None  # set for web results; None for document citations
     page_label: str | None = None  # the page number printed in the book, when known
+    # Document citations only: which document to open, and the retrieved text
+    # the reader highlights on the page. The text is kept with the message, so
+    # it still matches after the index is rebuilt.
+    document_id: str | None = None
+    passage: str | None = None
 
 
 def citation_to_dict(citation: Citation) -> dict[str, object]:
-    """Document citations keep their original shape; `url` only appears on web results."""
+    """Fields that don't apply are left out: `url` only appears on web results,
+    `document_id` and `passage` only on document ones."""
     data = dataclasses.asdict(citation)
-    for optional in ("url", "page_label"):
+    for optional in ("url", "page_label", "document_id", "passage"):
         if data[optional] is None:
             del data[optional]
     return data
@@ -345,10 +351,15 @@ def _build_citations(chunks: list[dict[str, object]]) -> list[Citation]:
             section=chunk.get("section"),
             score=round(float(chunk.get("score", 0.0)), 4),
             page_label=chunk.get("page_label") or None,
+            document_id=str(chunk["document_id"]) if chunk.get("document_id") else None,
+            passage=str(chunk["text"]) if chunk.get("text") else None,
         )
         for chunk in chunks
     ]
-    logger.info("CITATIONS built: %s", [citation.__dict__ for citation in citations])
+    logger.info(
+        "CITATIONS built: %s",
+        [{key: value for key, value in citation.__dict__.items() if key != "passage"} for citation in citations],
+    )
     return citations
 
 
