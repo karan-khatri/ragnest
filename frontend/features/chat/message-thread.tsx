@@ -8,6 +8,7 @@ import remarkGfm from "remark-gfm"
 import { LogoMark } from "@/components/brand/logo"
 import { Alert } from "@/components/ui/alert"
 import { Skeleton } from "@/components/ui/skeleton"
+import type { SourceTarget } from "@/features/sources/types"
 
 import type { Citation, Message } from "./api"
 import type { PipelineStageEvent } from "./stream"
@@ -23,7 +24,11 @@ interface MessageThreadProps {
   /** Shown on the empty thread; picking one sends it as the first question. */
   suggestions?: readonly string[]
   onSuggestion?: (question: string) => void
+  /** Opens a document source in the reader. Without it, sources aren't clickable. */
+  onOpenSource?: OpenSource
 }
+
+type OpenSource = (source: SourceTarget) => void
 
 const AUTO_SCROLL_THRESHOLD_PX = 80
 
@@ -37,6 +42,7 @@ export function MessageThread({
   error,
   suggestions = [],
   onSuggestion,
+  onOpenSource,
 }: MessageThreadProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [autoScroll, setAutoScroll] = useState(true)
@@ -99,7 +105,7 @@ export function MessageThread({
     <div ref={containerRef} onScroll={handleScroll} className="flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-9 px-6 py-10">
         {messages.map((message) => (
-          <MessageBubble key={message.id} message={message} />
+          <MessageBubble key={message.id} message={message} onOpenSource={onOpenSource} />
         ))}
 
         {isStreaming ? (
@@ -125,7 +131,7 @@ export function MessageThread({
                 <span className="sr-only">Response is still generating.</span>
               </div>
             )}
-            <CitationList citations={streamingCitations} />
+            <CitationList citations={streamingCitations} onOpenSource={onOpenSource} />
           </div>
         ) : null}
 
@@ -135,7 +141,7 @@ export function MessageThread({
   )
 }
 
-function MessageBubble({ message }: { message: Message }) {
+function MessageBubble({ message, onOpenSource }: { message: Message; onOpenSource?: OpenSource }) {
   if (message.role === "user") {
     return (
       <div className="flex justify-end">
@@ -151,7 +157,7 @@ function MessageBubble({ message }: { message: Message }) {
       <div className="answer">
         <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
       </div>
-      <CitationList citations={message.citations ?? []} />
+      <CitationList citations={message.citations ?? []} onOpenSource={onOpenSource} />
       {message.llm_model ? (
         <p className="mt-3 text-xs text-muted-foreground/70">{message.llm_model}</p>
       ) : null}
@@ -170,9 +176,31 @@ function citationKey(citation: Citation): string {
   return citation.url ?? `${citation.document}|${pageOf(citation) ?? ""}|${citation.section ?? ""}`
 }
 
-function CitationList({ citations }: { citations: Citation[] }) {
-  // The same section can be retrieved through several chunks; show it once.
-  const unique = Array.from(new Map(citations.map((c) => [citationKey(c), c])).values())
+/** The reader target for a citation, or null if it can't be opened: web results,
+ * and answers saved before sources recorded their document. */
+function targetOf(citation: Citation, passages: string[]): SourceTarget | null {
+  if (!citation.document_id || !citation.page) return null
+  return {
+    documentId: citation.document_id,
+    fileName: citation.document,
+    page: citation.page,
+    pageLabel: citation.page_label ?? null,
+    section: citation.section,
+    passages,
+  }
+}
+
+function CitationList({ citations, onOpenSource }: { citations: Citation[]; onOpenSource?: OpenSource }) {
+  // The same section can be retrieved through several chunks; show it once,
+  // keeping every chunk's text to mark in the reader.
+  const grouped = new Map<string, { citation: Citation; passages: string[] }>()
+  for (const citation of citations) {
+    const key = `${citation.document_id ?? ""}|${citationKey(citation)}`
+    const group = grouped.get(key) ?? { citation, passages: [] }
+    if (citation.passage) group.passages.push(citation.passage)
+    grouped.set(key, group)
+  }
+  const unique = Array.from(grouped)
   if (unique.length === 0) return null
 
   return (
@@ -181,17 +209,23 @@ function CitationList({ citations }: { citations: Citation[] }) {
         {unique.length === 1 ? "Source" : `${unique.length} sources`}
       </p>
       <ul className="flex flex-wrap gap-2">
-        {unique.map((citation) => (
-          <li key={citationKey(citation)} className="max-w-full">
-            <SourceChip citation={citation} />
-          </li>
-        ))}
+        {unique.map(([key, { citation, passages }]) => {
+          const target = targetOf(citation, passages)
+          return (
+            <li key={key} className="max-w-full">
+              <SourceChip
+                citation={citation}
+                onOpen={target && onOpenSource ? () => onOpenSource({ ...target }) : undefined}
+              />
+            </li>
+          )
+        })}
       </ul>
     </div>
   )
 }
 
-function SourceChip({ citation }: { citation: Citation }) {
+function SourceChip({ citation, onOpen }: { citation: Citation; onOpen?: () => void }) {
   const page = pageOf(citation)
   const isWeb = Boolean(citation.url)
   const Icon = isWeb ? Globe : FileText
@@ -212,6 +246,8 @@ function SourceChip({ citation }: { citation: Citation }) {
   )
   const className =
     "inline-flex max-w-full items-center gap-2 rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs shadow-xs"
+  const interactive =
+    "transition-colors hover:border-primary/40 hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
 
   if (isWeb && citation.url) {
     return (
@@ -220,10 +256,22 @@ function SourceChip({ citation }: { citation: Citation }) {
         target="_blank"
         rel="noopener noreferrer"
         title={citation.url}
-        className={`${className} transition-colors hover:border-primary/40 hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none`}
+        className={`${className} ${interactive}`}
       >
         {content}
       </a>
+    )
+  }
+  if (onOpen) {
+    return (
+      <button
+        type="button"
+        onClick={onOpen}
+        title={detail || undefined}
+        className={`${className} ${interactive} cursor-pointer text-left`}
+      >
+        {content}
+      </button>
     )
   }
   return (

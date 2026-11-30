@@ -9,6 +9,7 @@ from app.core.responses import success_response
 from app.db.models import Document, User
 from app.schemas.document import (
     ConversationPresignRequest,
+    DocumentFile,
     DocumentStatus,
     PresignedUpload,
     PresignRequest,
@@ -151,6 +152,36 @@ async def get_pdf_status(
 
     return success_response(
         data=await _to_status(document), message="Document status retrieved"
+    )
+
+
+@router.get(
+    "/pdfs/{document_id}/file",
+    response_model=APIResponse[DocumentFile],
+    summary="Get a short-lived link to read a document's PDF",
+)
+async def get_pdf_file(
+    document_id: str, user: User = Depends(get_current_user)
+) -> APIResponse[DocumentFile]:
+    document = await get_document_for_workspace_member(document_id, user.id)
+    # A file attached to a chat is private to whoever owns that chat.
+    if document is None or (
+        document.conversation_id is not None
+        and await get_conversation_for_user(document.conversation_id, user.id) is None
+    ):
+        raise ServiceError("Document not found", status_code=404)
+
+    storage = get_storage()
+    if await storage.object_modified_at(document.s3_key) is None:
+        raise ServiceError("This document's file is no longer in storage", status_code=404)
+
+    return success_response(
+        data=DocumentFile(
+            document_id=document.id,
+            file_name=document.original_filename,
+            url=storage.presign_get(document.s3_key),
+        ),
+        message="File link created",
     )
 
 

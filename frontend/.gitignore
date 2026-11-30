@@ -1,6 +1,9 @@
 # dependencies
 node_modules
 
+# PDF.js files copied at dev/build time
+public/pdfjs/
+
 # next.js
 .next/
 out/

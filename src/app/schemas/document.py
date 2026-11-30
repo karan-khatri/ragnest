@@ -29,6 +29,14 @@ class PresignedUpload(BaseModel):
     upload_fields: dict[str, str]
 
 
+class DocumentFile(BaseModel):
+    """A short-lived link to a document's PDF, for the in-app reader."""
+
+    document_id: str
+    file_name: str
+    url: str
+
+
 class DocumentStatus(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

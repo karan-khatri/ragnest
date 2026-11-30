@@ -4,6 +4,14 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* The retrieved passage in the source reader. Pages are white in both themes,
+   and the text layer is transparent: only the marker colour may show. */
+.react-pdf__Page__textContent mark {
+  background: rgb(250 204 21 / 0.42);
+  color: transparent;
+  border-radius: 2px;
+}
+
 @theme inline {
   --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
   --font-serif: var(--font-newsreader), ui-serif, Georgia, serif;
