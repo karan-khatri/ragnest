@@ -33,7 +33,7 @@ The provider name is free-form:
 |---|---|---|
 | LLM | `ollama`, `grok` | OpenAI-compatible `/chat/completions` at the host URL |
 | Embedding | `ollama`, `sentence_transformers`, `voyage` | OpenAI-compatible `/embeddings` at the host URL |
-| Reranker | `cross_encoder` (local), `voyage` (hosted) | not supported |
+| Reranker | `cross_encoder`, `qwen3` (local), `voyage` (hosted) | not supported |
 
 For local models, pull them into the bundled Ollama service first, for example:
 

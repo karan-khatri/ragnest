@@ -374,6 +374,15 @@ async def test_create_model_provider_rejects_a_custom_reranker() -> None:
         )
 
 
+@pytest.mark.parametrize("name", ["qwen3", "Qwen3"])
+async def test_create_model_provider_accepts_the_local_qwen3_reranker(name: str) -> None:
+    provider = await create_model_provider(
+        kind="reranker", provider=name, model_name="Qwen/Qwen3-Reranker-0.6B"
+    )
+
+    assert provider.provider == "qwen3"
+
+
 async def test_update_model_provider_rejects_removing_the_host_url_of_a_custom_provider() -> None:
     provider = await create_model_provider(
         kind="llm", provider="my-gateway", model_name="x", base_url="https://api.example.com/v1"

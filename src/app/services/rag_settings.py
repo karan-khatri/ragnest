@@ -335,7 +335,7 @@ async def list_model_providers(kind: str | None = None, *, active_only: bool = T
 _BUILTIN_PROVIDERS = {
     "llm": {"ollama", "grok"},
     "embedding": {"ollama", "sentence_transformers", "voyage"},
-    "reranker": {"cross_encoder", "voyage"},
+    "reranker": {"cross_encoder", "qwen3", "voyage"},
 }
 
 
