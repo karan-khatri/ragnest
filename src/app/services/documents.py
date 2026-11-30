@@ -17,6 +17,11 @@ from app.services.workspaces import is_member
 logger = logging.getLogger(__name__)
 
 _MAX_FILENAME_LENGTH = 255
+
+# A Docling document can receive its parsed JSON straight after the PDF
+# ("pending" - the upload dialog sends both), while it waits for it, or again
+# after a failed attempt (e.g. a corrupt zip) - never mid-processing.
+PARSED_UPLOAD_ALLOWED_STATUSES = ("pending", "awaiting_parse", "failed")
 _UNSAFE_FILENAME_CHARS = re.compile(r"[\x00-\x1f\x7f\\/]")
 
 
@@ -39,6 +44,7 @@ async def create_document(
     user_id: str,
     workspace_id: str,
     conversation_id: str | None = None,
+    parser: str = "pymupdf",
 ) -> Document:
     original_filename = _sanitize_filename(original_filename)
     document_id = str(uuid.uuid4())
@@ -57,6 +63,7 @@ async def create_document(
         s3_key=f"uploads/{document_id}/{original_filename}",
         original_filename=original_filename,
         status="pending",
+        parser=parser,
         index_config_id=runtime.index_config_id,
         pipeline_id=runtime.pipeline_id,
     )
@@ -126,6 +133,29 @@ async def list_all_documents_for_workspace(workspace_id: str) -> list[Document]:
         return list(result.scalars().all())
 
 
+async def parsed_upload_pending(document: Document) -> bool:
+    """Whether a Docling document's parsed ZIP is in storage and still to be
+    processed. The status alone can't say: it changes only once the worker gets
+    to the upload, which can be long after it arrived."""
+    if document.parser != "docling" or document.status not in PARSED_UPLOAD_ALLOWED_STATUSES:
+        return False
+    try:
+        received = await get_storage().object_modified_at(parsed_key_for(document.id))
+    except Exception:
+        # Not worth failing a document listing over.
+        logger.warning("Could not check for the parsed ZIP of %s", document.id, exc_info=True)
+        return False
+    if received is None:
+        return False
+    if document.status != "failed":
+        return True
+    # After a failure, only a ZIP uploaded since then is waiting.
+    failed_at = document.updated_at
+    if failed_at.tzinfo is None:
+        failed_at = failed_at.replace(tzinfo=UTC)
+    return received > failed_at
+
+
 async def update_status(
     document_id: str,
     status: str,
@@ -147,6 +177,9 @@ async def update_status(
         document.status = status
         if error_message is not None:
             document.error_message = error_message
+        elif status in ("processing", "completed"):
+            # A retry that gets this far has left the earlier failure behind.
+            document.error_message = None
         if chunk_count is not None:
             document.chunk_count = chunk_count
         if index_config_id is not None:
@@ -172,7 +205,8 @@ async def list_reindexable_documents() -> list[Document]:
     async with async_session_factory() as session:
         result = await session.execute(
             select(Document).where(
-                Document.status.in_(("completed", "failed")), Document.deleted_at.is_(None)
+                Document.status.in_(("completed", "failed")),
+                Document.deleted_at.is_(None),
             )
         )
         return list(result.scalars().all())
@@ -197,6 +231,8 @@ async def delete_document(document_id: str) -> None:
         return
 
     await get_storage().delete_object(document.s3_key)
+    # Docling documents also keep their uploaded parse output; a no-op for the rest.
+    await get_storage().delete_object(parsed_key_for(document_id))
     await get_vector_store().delete_chunks_for_document(document_id)
 
     async with async_session_factory() as session:
@@ -216,3 +252,7 @@ async def delete_document(document_id: str) -> None:
 
 def document_id_from_key(s3_key: str) -> str:
     return s3_key.split("/")[1]
+
+
+def parsed_key_for(document_id: str) -> str:
+    return f"parsed/{document_id}/parts.zip"

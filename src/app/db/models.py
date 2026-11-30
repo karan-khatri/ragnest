@@ -114,6 +114,13 @@ class Document(Base):
     s3_key: Mapped[str] = mapped_column(String(512), nullable=False)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    # Which parser produces this document's text: "pymupdf" (fast, flat text,
+    # runs in the worker immediately) or "docling" (structured - headings, code,
+    # tables - parsed offline on Colab; the document sits in "awaiting_parse"
+    # until its parsed JSON is uploaded). Chosen at upload time per document.
+    parser: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pymupdf", server_default="pymupdf"
+    )
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     chunk_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

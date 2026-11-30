@@ -13,9 +13,9 @@ interface AuthFormCardProps {
 export function AuthFormCard({ title, description, error, children, footer }: AuthFormCardProps) {
   return (
     <div className="w-full max-w-sm">
-      <div className="rounded-[10px] border border-border bg-card p-8">
+      <div className="rounded-3xl border border-border bg-card p-8 shadow-[0_8px_30px_-12px_oklch(0.2_0.03_250/0.18)]">
         <header className="mb-7 flex flex-col gap-1.5">
-          <h1 className="text-xl font-semibold tracking-tight text-card-foreground text-balance">
+          <h1 className="font-serif text-3xl font-medium tracking-tight text-card-foreground text-balance">
             {title}
           </h1>
           <p className="text-sm leading-relaxed text-muted-foreground text-pretty">{description}</p>

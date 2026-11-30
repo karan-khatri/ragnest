@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
+
+Parser = Literal["pymupdf", "docling"]
 
 
 class PresignRequest(BaseModel):
     workspace_id: str
     file_names: list[str]
+    parser: Parser = "pymupdf"
 
 
 class ConversationPresignRequest(BaseModel):
@@ -15,6 +19,7 @@ class ConversationPresignRequest(BaseModel):
     workspace rather than letting the client choose it."""
 
     file_names: list[str]
+    parser: Parser = "pymupdf"
 
 
 class PresignedUpload(BaseModel):
@@ -33,7 +38,11 @@ class DocumentStatus(BaseModel):
     conversation_id: str | None = None
     original_filename: str
     status: str
+    parser: str = "pymupdf"
     error_message: str | None = None
     chunk_count: int | None = None
+    # A parsed ZIP has arrived and is waiting for the worker. Worked out from
+    # storage when the document is read, not stored.
+    parsed_upload_pending: bool = False
     created_at: datetime
     updated_at: datetime

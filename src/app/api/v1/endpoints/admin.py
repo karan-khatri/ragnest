@@ -51,6 +51,7 @@ from app.services.rag_settings import (
     create_model_provider,
     create_prompt_template,
     delete_model_provider,
+    find_active_pipeline_detail,
     get_active_pipeline_detail,
     list_model_providers,
     list_prompt_templates,
@@ -202,15 +203,18 @@ def _to_rag_settings_response(detail: PipelineDetail, warning: str | None = None
 
 @router.get(
     "/rag-settings",
-    response_model=APIResponse[RagSettingsResponse],
+    response_model=APIResponse[RagSettingsResponse | None],
     summary=(
-        "Get the currently active AI pipeline configuration (requires platform.rag_settings.manage)"
+        "Get the currently active AI pipeline configuration, or null if none has been configured "
+        "yet (requires platform.rag_settings.manage)"
     ),
 )
 async def get_rag_settings(
     _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
-) -> APIResponse[RagSettingsResponse]:
-    detail = await get_active_pipeline_detail()
+) -> APIResponse[RagSettingsResponse | None]:
+    detail = await find_active_pipeline_detail()
+    if detail is None:
+        return success_response(data=None, message="The AI pipeline is not configured yet")
     return success_response(data=_to_rag_settings_response(detail), message="RAG settings retrieved")
 
 
@@ -218,7 +222,8 @@ async def get_rag_settings(
     "/rag-settings",
     response_model=APIResponse[RagSettingsResponse],
     summary=(
-        "Change the active AI pipeline configuration at runtime, no restart required "
+        "Change the active AI pipeline configuration at runtime, no restart required. The first "
+        "call must set both llm_provider_id and embedding_provider_id "
         "(requires platform.rag_settings.manage)"
     ),
 )
@@ -232,10 +237,12 @@ async def patch_rag_settings(
     # be silently dropped as if it were never mentioned. See that
     # function's docstring.
     changed_fields = payload.model_dump(include=payload.model_fields_set)
+    was_configured = await find_active_pipeline_detail() is not None
     await update_runtime_settings(admin.id, **changed_fields)
     detail = await get_active_pipeline_detail()
 
-    index_fields_changed = _INDEX_AFFECTING_FIELDS & changed_fields.keys()
+    # Creating the first pipeline can't have left any document out of date.
+    index_fields_changed = _INDEX_AFFECTING_FIELDS & changed_fields.keys() if was_configured else set()
     warning = (
         "Indexing configuration changed ({}) - existing documents won't reflect the new chunking/"
         "embedding settings until you rebuild the index.".format(", ".join(sorted(index_fields_changed)))
@@ -372,8 +379,8 @@ async def create_prompt_template_endpoint(
     "/rag-settings/rebuild-index",
     response_model=APIResponse[RebuildIndexStatusResponse],
     summary=(
-        "Reprocess every document under the currently active indexing settings "
-        "(requires platform.rag_settings.manage)"
+        "Rebuild the search index under the active indexing settings, keeping the old one until "
+        "it succeeds (requires platform.rag_settings.manage)"
     ),
 )
 async def start_rebuild_index_endpoint(

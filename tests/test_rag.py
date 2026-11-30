@@ -62,7 +62,7 @@ def _classify_reply(intent: str, query: str, entities: str = "") -> str:
 
 async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -> None:
     fake_embeddings = MagicMock()
-    fake_embeddings.embed = AsyncMock(return_value=[0.1, 0.2])
+    fake_embeddings.embed_query = AsyncMock(return_value=[0.1, 0.2])
 
     fake_vector_store = MagicMock()
     fake_vector_store.search = AsyncMock(
@@ -119,7 +119,7 @@ async def test_stream_chat_response_retrieves_context_and_streams_llm_output() -
     assert result.llm_model == "llama3.2"
 
     pool_size = runtime.rag_candidate_pool_size
-    fake_embeddings.embed.assert_awaited_once_with("What experience does Karan have?")
+    fake_embeddings.embed_query.assert_awaited_once_with("What experience does Karan have?")
     fake_vector_store.search.assert_awaited_once_with(
         "workspace-1", "conversation-1", [0.1, 0.2], pool_size
     )
@@ -133,7 +133,7 @@ async def test_stream_chat_response_uses_rewritten_query_for_retrieval_but_origi
     None
 ):
     fake_embeddings = MagicMock()
-    fake_embeddings.embed = AsyncMock(return_value=[0.9, 0.9])
+    fake_embeddings.embed_query = AsyncMock(return_value=[0.9, 0.9])
 
     fake_vector_store = MagicMock()
     fake_vector_store.search = AsyncMock(return_value=[])
@@ -168,7 +168,7 @@ async def test_stream_chat_response_uses_rewritten_query_for_retrieval_but_origi
         async for _ in stream_chat_response("workspace-1", "conversation-1", "original question", []):
             pass
 
-    fake_embeddings.embed.assert_awaited_once_with("rewritten standalone query")
+    fake_embeddings.embed_query.assert_awaited_once_with("rewritten standalone query")
     fake_vector_store.bm25_search.assert_awaited_once_with(
         "workspace-1",
         "conversation-1",
@@ -180,7 +180,7 @@ async def test_stream_chat_response_uses_rewritten_query_for_retrieval_but_origi
 
 async def test_stream_chat_response_skips_retrieval_entirely_for_translation_intent() -> None:
     fake_embeddings = MagicMock()
-    fake_embeddings.embed = AsyncMock()
+    fake_embeddings.embed_query = AsyncMock()
 
     fake_vector_store = MagicMock()
     fake_vector_store.search = AsyncMock()
@@ -216,7 +216,7 @@ async def test_stream_chat_response_skips_retrieval_entirely_for_translation_int
 
     assert [item for item in results if isinstance(item, str)] == ["merci"]
     assert results[-1].citations == []
-    fake_embeddings.embed.assert_not_awaited()
+    fake_embeddings.embed_query.assert_not_awaited()
     fake_vector_store.search.assert_not_awaited()
     fake_vector_store.bm25_search.assert_not_awaited()
     fake_reranker.rerank.assert_not_awaited()
@@ -381,3 +381,60 @@ async def test_generate_conversation_title_hard_caps_length_with_no_sentence_bre
 
     assert len(title) == 120
     assert title.endswith("…")
+
+
+def test_join_section_drops_the_overlap_paragraph_between_chunks() -> None:
+    from app.services.rag import _join_section
+
+    chunks = [
+        {"text": "one\n\ntwo\n\nthree"},
+        {"text": "three\n\nfour"},
+    ]
+    assert _join_section(chunks) == "one\n\ntwo\n\nthree\n\nfour"
+
+
+async def test_expand_to_sections_widens_once_per_section_and_skips_plain_chunks() -> None:
+    from app.services.rag import _expand_to_sections
+
+    store = MagicMock()
+    store.fetch_chunks_by_parent = AsyncMock(
+        return_value=[{"text": "intro", "chunk_index": 0}, {"text": "details", "chunk_index": 1}]
+    )
+    top = [
+        {"id": "1", "document_id": "d", "parent_key": "s1", "text": "details", "score": 0.9},
+        {"id": "2", "document_id": "d", "parent_key": "s1", "text": "intro", "score": 0.8},  # same section
+        {"id": "3", "document_id": "d", "text": "legacy chunk"},  # no parent_key
+    ]
+    with patch("app.services.rag.get_vector_store", return_value=store):
+        result = await _expand_to_sections(top)
+
+    assert [c["id"] for c in result] == ["1", "3"]
+    assert result[0]["text"] == "intro\n\ndetails"
+    assert result[0]["score"] == 0.9  # still the best chunk's metadata
+    store.fetch_chunks_by_parent.assert_awaited_once_with("d", "s1")
+
+
+async def test_expand_to_sections_keeps_the_chunk_when_the_section_is_too_large_or_fetch_fails() -> None:
+    from app.services.rag import _expand_to_sections
+
+    big = MagicMock()
+    big.fetch_chunks_by_parent = AsyncMock(return_value=[{"text": "x" * 7000, "chunk_index": 0}])
+    chunk = {"id": "1", "document_id": "d", "parent_key": "s1", "text": "small"}
+    with patch("app.services.rag.get_vector_store", return_value=big):
+        assert (await _expand_to_sections([chunk]))[0]["text"] == "small"
+
+    broken = MagicMock()
+    broken.fetch_chunks_by_parent = AsyncMock(side_effect=RuntimeError("weaviate down"))
+    with patch("app.services.rag.get_vector_store", return_value=broken):
+        assert (await _expand_to_sections([chunk]))[0]["text"] == "small"
+
+
+def test_citation_carries_the_printed_page_label() -> None:
+    from app.services.rag import _build_citations, citation_to_dict
+
+    [citation] = _build_citations(
+        [{"filename": "book.pdf", "page": 238, "page_label": "219", "section": "S", "score": 0.5}]
+    )
+    assert citation_to_dict(citation)["page_label"] == "219"
+    [plain] = _build_citations([{"filename": "a.pdf", "page": 1, "section": None, "score": 0.1}])
+    assert "page_label" not in citation_to_dict(plain)

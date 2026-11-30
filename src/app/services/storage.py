@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime
 from functools import lru_cache
 from typing import Any
 
@@ -11,6 +12,10 @@ from botocore.exceptions import ClientError
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+
+class ObjectMissingError(Exception):
+    """The requested object (or the whole bucket) is not in storage."""
 
 
 class S3Storage:
@@ -89,10 +94,29 @@ class S3Storage:
 
     async def get_object_bytes(self, key: str) -> bytes:
         def _get() -> bytes:
-            response = self._client.get_object(Bucket=self._bucket, Key=key)
+            try:
+                response = self._client.get_object(Bucket=self._bucket, Key=key)
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "NoSuchBucket"):
+                    raise ObjectMissingError(f"{key} is not in storage") from exc
+                raise
             return response["Body"].read()  # type: ignore[no-any-return]
 
         return await asyncio.to_thread(_get)
+
+    async def object_modified_at(self, key: str) -> datetime | None:
+        """When the object was last written, or None if it isn't there."""
+
+        def _head() -> datetime | None:
+            try:
+                response = self._client.head_object(Bucket=self._bucket, Key=key)
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NoSuchBucket"):
+                    return None
+                raise
+            return response["LastModified"]  # type: ignore[no-any-return]
+
+        return await asyncio.to_thread(_head)
 
     async def delete_object(self, key: str) -> None:
         await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket, Key=key)

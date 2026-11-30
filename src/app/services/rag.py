@@ -4,13 +4,22 @@ import dataclasses
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
+from app.core.config import get_settings
 from app.core.logging import get_rag_pipeline_logger, redact_secrets
 from app.db.models import Message
 from app.services.embeddings import get_embeddings
 from app.services.llm import LLMProvider, collect_response, get_llm_provider
 from app.services.rag_retrieval import Intent, RetrievalContext, get_strategy
-from app.services.rag_settings import RuntimeRagConfig, get_runtime_settings
+from app.services.rag_settings import RuntimeRagConfig, get_llm_connection, get_runtime_settings
 from app.services.reranker import get_reranker
+from app.services.vector_store import get_vector_store
+from app.services.web_search import (
+    WebResult,
+    WebSearchError,
+    format_web_context,
+    get_web_search,
+    should_search_web,
+)
 
 logger = get_rag_pipeline_logger()
 
@@ -80,6 +89,17 @@ class Citation:
     page: int | None
     section: str | None
     score: float
+    url: str | None = None  # set for web results; None for document citations
+    page_label: str | None = None  # the page number printed in the book, when known
+
+
+def citation_to_dict(citation: Citation) -> dict[str, object]:
+    """Document citations keep their original shape; `url` only appears on web results."""
+    data = dataclasses.asdict(citation)
+    for optional in ("url", "page_label"):
+        if data[optional] is None:
+            del data[optional]
+    return data
 
 
 @dataclass(frozen=True)
@@ -264,6 +284,59 @@ async def _compress_context(query: str, chunks: list[dict[str, object]], runtime
     return compressed
 
 
+def _join_section(chunks: list[dict[str, object]]) -> str:
+    """Concatenates a section's chunks in order, dropping the paragraph the
+    chunker repeats at the start of the next text chunk as overlap."""
+    paragraphs: list[str] = []
+    for chunk in chunks:
+        parts = str(chunk.get("text", "")).split("\n\n")
+        if paragraphs and parts and parts[0] == paragraphs[-1]:
+            parts = parts[1:]
+        paragraphs.extend(parts)
+    return "\n\n".join(paragraphs)
+
+
+async def _expand_to_sections(top_chunks: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Small chunks match well but answer poorly alone; the LLM gets more out of
+    the whole section around the best ones. For the top few chunks that carry a
+    parent_key, swap the chunk's text for its section's text when the section
+    fits PARENT_CONTEXT_MAX_CHARS (a huge section stays as the focused chunk).
+    A section is included once, at the rank of its best chunk. Chunks without a
+    parent_key (older documents, char/semantic chunking) pass through
+    untouched. Any failure falls back to the plain chunks."""
+    settings = get_settings()
+    if not settings.parent_context_enabled:
+        return top_chunks
+    expanded: list[dict[str, object]] = []
+    seen: set[tuple[object, object]] = set()
+    widened = 0
+    for chunk in top_chunks:
+        key = (chunk.get("document_id"), chunk.get("parent_key"))
+        if not chunk.get("parent_key"):
+            expanded.append(chunk)
+            continue
+        if key in seen:
+            continue  # this section is already in, via a better-ranked chunk
+        seen.add(key)
+        if widened >= settings.parent_context_max_chunks:
+            expanded.append(chunk)
+            continue
+        widened += 1
+        try:
+            siblings = await get_vector_store().fetch_chunks_by_parent(str(key[0]), str(key[1]))
+        except Exception as exc:
+            logger.warning("PARENT CONTEXT fetch failed (%s) - keeping the chunk", type(exc).__name__)
+            expanded.append(chunk)
+            continue
+        section_text = _join_section(siblings)
+        if siblings and len(section_text) <= settings.parent_context_max_chars:
+            expanded.append({**chunk, "text": section_text})
+        else:
+            expanded.append(chunk)
+    logger.info("PARENT CONTEXT: %d chunk(s) -> %d context block(s)", len(top_chunks), len(expanded))
+    return expanded
+
+
 def _build_citations(chunks: list[dict[str, object]]) -> list[Citation]:
     citations = [
         Citation(
@@ -271,6 +344,7 @@ def _build_citations(chunks: list[dict[str, object]]) -> list[Citation]:
             page=chunk.get("page"),
             section=chunk.get("section"),
             score=round(float(chunk.get("score", 0.0)), 4),
+            page_label=chunk.get("page_label") or None,
         )
         for chunk in chunks
     ]
@@ -316,7 +390,7 @@ async def stream_chat_response(
     else:
         yield PipelineStage(stage="retrieve", label="Searching your documents…")
         logger.info("EMBEDDING request: text=%r", rewrite_result.query)
-        query_vector = await (await get_embeddings()).embed(rewrite_result.query)
+        query_vector = await (await get_embeddings()).embed_query(rewrite_result.query)
         logger.info("EMBEDDING result: dim=%d preview=%s", len(query_vector), query_vector[:5])
 
         strategy = get_strategy(rewrite_result.intent)
@@ -343,6 +417,26 @@ async def stream_chat_response(
 
     citations = _build_citations(top_chunks)
 
+    web_results: list[WebResult] = []
+    web_search = get_web_search()
+    if (
+        web_search is not None
+        and rewrite_result.intent != Intent.TRANSLATION
+        and should_search_web(top_chunks, get_settings().web_search_min_score)
+    ):
+        yield PipelineStage(stage="web", label="Searching the web…")
+        try:
+            web_results = await web_search.search(
+                rewrite_result.query, get_settings().web_search_max_results
+            )
+        except WebSearchError as exc:
+            logger.warning("WEB SEARCH failed (%s) - answering from the documents only", exc)
+        citations += [
+            Citation(document=result.title, page=None, section=None, score=0.0, url=result.url)
+            for result in web_results
+        ]
+        logger.info("WEB SEARCH: %d result(s) added for query=%r", len(web_results), rewrite_result.query)
+
     # Compression judges relevance against the user's actual question, not the
     # retrieval-only rewritten one. Only worth a stage of its own when it's
     # actually enabled - disabled, _compress_context() just joins the raw
@@ -350,7 +444,10 @@ async def stream_chat_response(
     # be noise, not signal.
     if runtime.enable_context_compression and top_chunks:
         yield PipelineStage(stage="compress", label="Preparing context…")
-    context = await _compress_context(query, top_chunks, runtime)
+    context_chunks = await _expand_to_sections(top_chunks)
+    context = await _compress_context(query, context_chunks, runtime)
+    if web_results:
+        context = (context + "\n\n" if context else "") + format_web_context(web_results)
 
     yield PipelineStage(stage="generate", label="Generating your answer…")
 
@@ -375,8 +472,13 @@ async def stream_chat_response(
     resolved_provider = llm_provider or runtime.llm_provider
     resolved_model = llm_model or runtime.llm_model
 
+    base_url = api_key = None
+    if llm_provider or llm_model:
+        base_url, api_key = await get_llm_connection(resolved_provider, resolved_model)
+    answer_llm = get_llm_provider(llm_provider, llm_model, base_url=base_url, api_key=api_key)
+
     answer = ""
-    async for piece in get_llm_provider(llm_provider, llm_model).stream_generate(
+    async for piece in answer_llm.stream_generate(
         messages, temperature=runtime.llm_temperature, top_p=runtime.llm_top_p, max_tokens=runtime.llm_max_tokens
     ):
         answer += piece

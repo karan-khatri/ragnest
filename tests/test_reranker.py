@@ -107,6 +107,21 @@ async def test_get_reranker_raises_for_unsupported_provider() -> None:
     _reset_cache()
 
 
+async def test_get_reranker_builds_the_qwen3_reranker() -> None:
+    _reset_cache()
+    fake_settings = MagicMock(reranker_provider="qwen3", reranker_model="Qwen/Qwen3-Reranker-0.6B")
+
+    with (
+        patch("app.services.reranker.get_runtime_settings", return_value=fake_settings),
+        patch("app.services.reranker.Qwen3Reranker") as qwen3,
+    ):
+        provider = await get_reranker()
+
+    assert provider is qwen3.return_value
+    qwen3.assert_called_once_with("Qwen/Qwen3-Reranker-0.6B")
+    _reset_cache()
+
+
 async def test_get_reranker_reuses_the_cached_instance_when_config_is_unchanged() -> None:
     _reset_cache()
     fake_settings = MagicMock(

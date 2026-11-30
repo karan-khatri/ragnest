@@ -102,7 +102,7 @@ def test_deleting_a_workspace_cascades_to_its_conversations_and_documents() -> N
         response = client.delete(f"/api/v1/workspaces/{workspace_id}", headers=owner_headers)
 
     assert response.status_code == 200
-    fake_storage.delete_object.assert_awaited_once()
+    assert fake_storage.delete_object.await_count == 2  # PDF + parsed key
     fake_vector_store.delete_chunks_for_document.assert_awaited_once_with(upload["document_id"])
 
     assert client.get(f"/api/v1/conversations/{conversation_id}", headers=owner_headers).status_code == 404

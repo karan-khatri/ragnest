@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
-import { api, unwrap, unwrapVoid } from "@/lib/api/client"
+import { api, extractErrorMessage, unwrap, unwrapVoid } from "@/lib/api/client"
 import type { components } from "@/lib/api/schema"
 
 export type AdminUser = components["schemas"]["AdminUserResponse"]
@@ -195,12 +195,17 @@ export function useAdminWorkspaces() {
   })
 }
 
+/** `null` means no pipeline has been configured yet - a fresh install, not an
+ * error, which is why this doesn't go through unwrap(). */
 export function useRagSettings() {
   return useQuery({
     queryKey: ["admin", "rag-settings"],
-    queryFn: async (): Promise<RagSettings> => {
-      const response = await api.GET("/api/v1/admin/rag-settings")
-      return unwrap(response, "Could not load RAG settings")
+    queryFn: async (): Promise<RagSettings | null> => {
+      const { data, error } = await api.GET("/api/v1/admin/rag-settings")
+      if (error || !data) {
+        throw new Error(extractErrorMessage(error, "Could not load RAG settings"))
+      }
+      return data.data ?? null
     },
   })
 }

@@ -2,18 +2,17 @@ from __future__ import annotations
 
 import pytest
 
-from app.core.config import get_settings
 from app.core.exceptions import ServiceError
 from app.services.rag_settings import (
     create_model_provider,
     create_prompt_template,
     delete_model_provider,
     get_active_pipeline_detail,
+    get_llm_connection,
     get_runtime_settings,
     list_model_providers,
     list_prompt_templates,
     load_runtime_settings,
-    seed_default_pipeline,
     update_model_provider,
     update_runtime_settings,
 )
@@ -32,28 +31,17 @@ async def _ensure_a_workspace_exists() -> None:
     await create_personal_workspace(user.id)
 
 
-async def test_load_runtime_settings_seeds_from_env_defaults_on_first_boot() -> None:
-    env_defaults = get_settings()
+async def test_load_runtime_settings_resolves_the_active_pipeline_without_adding_rows() -> None:
+    providers_before = await list_model_providers(active_only=False)
+    detail_before = await get_active_pipeline_detail()
 
     config = await load_runtime_settings()
 
-    assert config.llm_provider == "ollama"
-    assert config.llm_model == env_defaults.llm_model
-    assert config.chunking_strategy == env_defaults.chunking_strategy
-    assert config.embedding_provider == "ollama"
-    assert config.reranker_provider == "cross_encoder"
+    assert config is not None
+    assert config.llm_model == "llama3.2"
     assert get_runtime_settings() == config
-
-
-async def test_seed_default_pipeline_is_idempotent() -> None:
-    await load_runtime_settings()
-    detail_before = await get_active_pipeline_detail()
-
-    await seed_default_pipeline()
-    detail_after = await get_active_pipeline_detail()
-
-    assert detail_after.pipeline.id == detail_before.pipeline.id
-    assert detail_after.pipeline.version == detail_before.pipeline.version
+    assert len(await list_model_providers(active_only=False)) == len(providers_before)
+    assert (await get_active_pipeline_detail()).pipeline.id == detail_before.pipeline.id
 
 
 async def test_update_runtime_settings_inserts_a_new_pipeline_version() -> None:
@@ -157,7 +145,7 @@ async def test_list_model_providers_filters_by_kind() -> None:
     assert all(p.kind == "llm" for p in llm_providers)
     assert all(p.kind == "embedding" for p in embedding_providers)
     assert {p.provider for p in llm_providers} == {"ollama"}
-    assert {p.model_name for p in llm_providers} == {"llama3.2", "qwen3:4b", "gemma3", "qwen3.5"}
+    assert {p.model_name for p in llm_providers} == {"llama3.2"}
 
 
 async def test_create_prompt_template_starts_at_version_one() -> None:
@@ -355,3 +343,71 @@ async def test_list_model_providers_active_only_excludes_deactivated_rows_by_def
 
     assert all(p.id != provider.id for p in await list_model_providers("llm"))
     assert any(p.id == provider.id for p in await list_model_providers("llm", active_only=False))
+
+
+async def test_update_model_provider_refreshes_the_cached_runtime_config() -> None:
+    detail = await get_active_pipeline_detail()
+
+    await update_model_provider(detail.llm_provider.id, base_url="http://new-host:11434")
+
+    assert get_runtime_settings().llm_base_url == "http://new-host:11434"
+
+
+async def test_create_model_provider_accepts_any_llm_name_with_a_host_url() -> None:
+    provider = await create_model_provider(
+        kind="llm", provider=" my-gateway ", model_name="some-model", base_url="https://api.example.com/v1"
+    )
+
+    assert provider.provider == "my-gateway"
+
+
+async def test_create_model_provider_lowercases_a_builtin_provider_name() -> None:
+    provider = await create_model_provider(kind="llm", provider="Ollama", model_name="qwen3")
+
+    assert provider.provider == "ollama"
+
+
+async def test_create_model_provider_rejects_a_custom_reranker() -> None:
+    with pytest.raises(ServiceError, match="Invalid provider"):
+        await create_model_provider(
+            kind="reranker", provider="my-gateway", model_name="x", base_url="https://api.example.com/v1"
+        )
+
+
+@pytest.mark.parametrize("name", ["qwen3", "Qwen3"])
+async def test_create_model_provider_accepts_the_local_qwen3_reranker(name: str) -> None:
+    provider = await create_model_provider(
+        kind="reranker", provider=name, model_name="Qwen/Qwen3-Reranker-0.6B"
+    )
+
+    assert provider.provider == "qwen3"
+
+
+async def test_update_model_provider_rejects_removing_the_host_url_of_a_custom_provider() -> None:
+    provider = await create_model_provider(
+        kind="llm", provider="my-gateway", model_name="x", base_url="https://api.example.com/v1"
+    )
+
+    with pytest.raises(ServiceError, match="host URL is required"):
+        await update_model_provider(provider.id, base_url=None)
+
+
+async def test_get_llm_connection_returns_the_registered_url_and_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_KEY", "secret-value")
+    await create_model_provider(
+        kind="llm",
+        provider="my-gateway",
+        model_name="some-model",
+        base_url="https://api.example.com/v1",
+        secret_env_var="GATEWAY_KEY",
+    )
+
+    assert await get_llm_connection("my-gateway", "some-model") == ("https://api.example.com/v1", "secret-value")
+    assert await get_llm_connection("my-gateway", "unregistered") == (None, None)
+
+
+async def test_update_runtime_settings_rejects_a_provider_of_the_wrong_kind() -> None:
+    embedding = (await list_model_providers("embedding"))[0]
+
+    with pytest.raises(ServiceError, match="existing llm provider"):
+        await update_runtime_settings("admin-1", llm_provider_id=embedding.id)

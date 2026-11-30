@@ -1,9 +1,10 @@
-import { AlertTriangle, CheckCircle2, Clock, Loader2, XCircle } from "lucide-react"
+import { AlertTriangle, CheckCircle2, Clock, Loader2, Upload, XCircle } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 
 const STATUS_CONFIG = {
   pending: { label: "Pending", variant: "secondary" as const, icon: Clock },
+  awaiting_parse: { label: "Needs parsed file", variant: "warning" as const, icon: Upload },
   processing: { label: "Processing", variant: "info" as const, icon: Loader2, spin: true },
   completed: { label: "Completed", variant: "success" as const, icon: CheckCircle2 },
   rejected: { label: "Rejected", variant: "destructive" as const, icon: XCircle },

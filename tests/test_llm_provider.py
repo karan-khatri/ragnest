@@ -12,6 +12,7 @@ from app.services.llm import get_llm_provider
 from app.services.llm.base import LLMProvider, TokenUsage
 from app.services.llm.grok import GrokProvider
 from app.services.llm.ollama import OllamaProvider
+from app.services.llm.openai_compatible import OpenAICompatibleProvider
 from app.services.llm_calls import LoggingLLMProvider
 from app.services.llm_calls import _background_tasks as _llm_call_background_tasks
 
@@ -253,3 +254,28 @@ async def test_grok_provider_requests_usage_and_captures_it_from_the_final_chunk
     assert usage.prompt_tokens == 7
     assert usage.completion_tokens == 2
     assert captured_body["stream_options"] == {"include_usage": True}
+
+
+def test_get_llm_provider_uses_the_openai_compatible_adapter_for_a_custom_provider() -> None:
+    fake_settings = MagicMock(
+        llm_provider="my-gateway", llm_model="m", llm_base_url="https://api.example.com/v1", llm_api_key=None
+    )
+
+    with patch("app.services.llm.get_runtime_settings", return_value=fake_settings):
+        provider = get_llm_provider()
+
+    assert type(provider.inner) is OpenAICompatibleProvider
+    assert str(provider.inner._client.base_url) == "https://api.example.com/v1/"
+    assert "authorization" not in provider.inner._client.headers
+
+
+def test_get_llm_provider_override_uses_the_overrides_own_url_and_key() -> None:
+    fake_settings = MagicMock(
+        llm_provider="ollama", llm_model="llama3.2", llm_base_url="http://default:11434", llm_api_key=None
+    )
+
+    with patch("app.services.llm.get_runtime_settings", return_value=fake_settings):
+        provider = get_llm_provider("my-gateway", "m", base_url="https://api.example.com/v1", api_key="k")
+
+    assert str(provider.inner._client.base_url) == "https://api.example.com/v1/"
+    assert provider.inner._client.headers["authorization"] == "Bearer k"

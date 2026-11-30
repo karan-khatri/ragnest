@@ -27,18 +27,22 @@ services:
       - EXTRA_CORS_ALLOWED_ORIGINS=*
       - SERVICES=s3,sqs
       - DEBUG=0
-      - PERSISTENCE=1
     volumes:
       - localstack_data:/var/lib/localstack
+      # Keeps uploaded files across restarts - see the script.
+      - ./docker/localstack/persist-s3.sh:/etc/localstack/init/ready.d/persist-s3.sh:ro
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      # Healthy only once the saved files are back.
+      test: ["CMD-SHELL", "curl -sf http://localhost:4566/_localstack/init/ready | grep -q '\"completed\": true'"]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 15s
 
   weaviate:
-    image: semitechnologies/weaviate:1.28.4
+    # weaviate-client (pyproject.toml) refuses to connect to servers below
+    # 1.32.0 - bump the two together.
+    image: semitechnologies/weaviate:1.35.23
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -49,6 +53,14 @@ services:
       - PERSISTENCE_DATA_PATH=/var/lib/weaviate
       - DEFAULT_VECTORIZER_MODULE=none
       - ENABLE_MODULES=
+      # Single-node cluster with a fixed name. Without these, Weaviate stores
+      # the container's IP in its raft state and, after a recreate gives it a
+      # new IP, loops on "attempted to join and failed" and never gets ready.
+      - CLUSTER_HOSTNAME=node1
+      - CLUSTER_GOSSIP_BIND_PORT=7946
+      - CLUSTER_DATA_BIND_PORT=7947
+      - RAFT_JOIN=node1
+      - RAFT_BOOTSTRAP_EXPECT=1
     volumes:
       - weaviate_data:/var/lib/weaviate
     healthcheck:
@@ -58,6 +70,8 @@ services:
       retries: 10
       start_period: 10s
 
+  # Optional local model host. No models are pulled and no providers are
+  # registered automatically - see "Add your models" in README.md.
   ollama:
     image: ollama/ollama:latest
     restart: unless-stopped
@@ -72,26 +86,6 @@ services:
       retries: 10
       start_period: 10s
 
-  # One-shot: pulls every model the seeded ModelProvider registry references
-  # (see alembic/versions/fe9923d404e9's data-seeding step) so a fresh clone
-  # has zero manual setup - four local Ollama LLMs (llama3.2 is the default
-  # pipeline's model; qwen3:4b, gemma3, and qwen3.5 are seeded but available
-  # for selection) plus the default embedding model. Everything here runs
-  # fully locally through Ollama - no cloud API keys needed. First run
-  # downloads several GB across all four LLMs; subsequent runs are instant
-  # since ollama_data persists the model cache.
-  ollama-init:
-    image: ollama/ollama:latest
-    depends_on:
-      ollama:
-        condition: service_healthy
-    environment:
-      - OLLAMA_HOST=http://ollama:11434
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - "ollama pull llama3.2 && ollama pull qwen3:4b && ollama pull gemma3 && ollama pull qwen3.5 && ollama pull mxbai-embed-large"
-    restart: "no"
-
   backend:
     build: .
     restart: unless-stopped
@@ -104,12 +98,12 @@ services:
         condition: service_healthy
       weaviate:
         condition: service_healthy
-      ollama-init:
-        condition: service_completed_successfully
     environment:
       # Internal, container-to-container URLs (Docker service DNS names) -
       # everything else keeps Settings' class defaults, which are already
-      # correct (JWT secret, provider choices, model names, etc.).
+      # correct (JWT secret, chunking and retrieval defaults, etc.). .env is
+      # not read inside the container: an API key that a model provider names
+      # in its "API key env var" field has to be listed here too.
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/ragnest
       - AWS_ENDPOINT_URL=http://localstack:4566
       # Public/browser-facing: presigned S3 uploads go straight from the

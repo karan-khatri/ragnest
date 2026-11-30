@@ -16,11 +16,10 @@ from app.core.rate_limit import limiter
 from app.core.security import decode_token
 from app.db.migrations import run_migrations
 from app.db.session import bootstrap_lock
+from app.services.infra import ensure_messaging_infrastructure
 from app.services.permissions import seed_rbac_defaults
 from app.services.rag_settings import load_runtime_settings
 from app.services.reranker import get_reranker
-from app.services.sqs import get_queue
-from app.services.storage import get_storage
 from app.services.vector_store import get_vector_store
 from app.workers.pdf_worker import PDFIngestionWorker
 
@@ -41,33 +40,25 @@ def _caller_user_id(request: Request) -> str | None:
 
 async def _bootstrap_infra() -> None:
     await asyncio.to_thread(run_migrations)
-    # Must run after migrations (creates the tables they read) and before the
-    # eager get_reranker() warmup below, which now reads runtime settings
-    # instead of env-only Settings - see services/rag_settings.py. Locked so
-    # two replicas booting at the same time can't both see their respective
-    # singleton/unique rows as "missing" and both try to INSERT - see
-    # db/session.py's bootstrap_lock().
+    # Locked so two replicas booting at the same time can't both see a seeded
+    # row as "missing" and both try to INSERT - see db/session.py's
+    # bootstrap_lock().
     async with bootstrap_lock():
-        await load_runtime_settings()
         await seed_rbac_defaults()
+    # Must run after migrations (creates the tables it reads). None until an
+    # admin has configured the AI pipeline.
+    runtime = await load_runtime_settings()
 
-    storage = get_storage()
-    queue = get_queue()
-    vector_store = get_vector_store()
-
-    await asyncio.to_thread(storage.ensure_bucket)
-    await asyncio.to_thread(storage.put_bucket_cors)
-    await asyncio.to_thread(queue.ensure_queue)
-    await asyncio.to_thread(queue.allow_s3_to_send_messages, storage.bucket_arn())
-    await asyncio.to_thread(storage.put_bucket_notification, queue.queue_arn())
-    await asyncio.to_thread(vector_store.ensure_schema)
+    await ensure_messaging_infrastructure()
+    await asyncio.to_thread(get_vector_store().ensure_schema)
     # Loads (and on first run, downloads) the cross-encoder reranker model
     # eagerly, so the first real chat request isn't the one stuck waiting on
     # it. get_reranker() is itself async now and threads its own heavy
     # construction internally - it must be awaited directly here, not passed
     # to asyncio.to_thread() (which would just create the coroutine without
     # ever running it).
-    await get_reranker()
+    if runtime is not None:
+        await get_reranker()
 
 
 # Baseline hardening headers on every response. No Content-Security-Policy

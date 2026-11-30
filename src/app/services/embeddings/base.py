@@ -15,6 +15,17 @@ class EmbeddingProvider(ABC):
     async def embed(self, text: str) -> list[float]:
         """Return an embedding vector for the given text."""
 
+    async def embed_query(self, text: str) -> list[float]:
+        """Embed a search query. Providers that treat queries differently from
+        stored documents (Voyage's input_type) override this; everyone else
+        just embeds it like any text."""
+        return await self.embed(text)
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Embed many document chunks at once, same order out as in. Default
+        is one embed() call per text; API providers override this to batch."""
+        return [await self.embed(text) for text in texts]
+
     async def close(self) -> None:
         """Release any resources held by this provider (e.g. an open HTTP
         connection pool - see OllamaEmbeddings). Default no-op; override

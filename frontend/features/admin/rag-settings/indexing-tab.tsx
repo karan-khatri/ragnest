@@ -28,7 +28,9 @@ export function IndexingTab({ settings, draft, setField, embeddingProviders }: I
         <CardContent>
           <CardDescription className="text-amber-700 dark:text-amber-400">
             Changes on this tab only affect newly-ingested documents. Existing documents keep the
-            embeddings/chunks they were indexed with until you rebuild the index below.
+            embeddings/chunks they were indexed with until you rebuild the index below. The chunking
+            settings apply to standard documents only: Docling documents are always chunked by their
+            structure.
           </CardDescription>
         </CardContent>
       </Card>

@@ -257,9 +257,10 @@ class CreatePromptTemplateRequest(BaseModel):
 
 
 class RebuildIndexStatusResponse(BaseModel):
-    status: str  # "idle" | "running" | "completed"
+    status: str  # "idle" | "running" | "completed" | "failed"
     total: int
     processed: int
     failed: int
+    message: str | None  # why the rebuild failed
     started_at: datetime | None
     finished_at: datetime | None

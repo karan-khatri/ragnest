@@ -1,6 +1,6 @@
 "use client"
 
-import { CheckCircle2, Loader2, RefreshCw } from "lucide-react"
+import { CheckCircle2, Loader2, RefreshCw, TriangleAlert } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -38,9 +38,14 @@ export function RebuildIndexBanner() {
               {status.finished_at ? ` - ${new Date(status.finished_at).toLocaleString()}` : ""}
             </span>
           </>
+        ) : status?.status === "failed" ? (
+          <>
+            <TriangleAlert className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+            <span role="alert">Last rebuild failed: {status.message}</span>
+          </>
         ) : (
           <span className="text-muted-foreground">
-            Reprocess every document under the currently active indexing settings.
+            Rebuild the search index under the currently active indexing settings.
           </span>
         )}
       </div>
@@ -53,7 +58,7 @@ export function RebuildIndexBanner() {
           </Button>
         }
         title="Rebuild the entire index?"
-        description="Every document will be re-chunked and re-embedded under the current indexing settings. This can take a while for large document sets and uses embedding/reranker capacity while it runs."
+        description="Standard documents are re-chunked and re-embedded. Docling documents keep their chunks; their vectors are recalculated only if the embedding model changed. The current index is replaced only when the rebuild succeeds. New uploads wait until it finishes."
         confirmLabel="Rebuild Index"
         confirmVariant="default"
         onConfirm={async () => {

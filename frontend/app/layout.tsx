@@ -1,18 +1,26 @@
 import type { Metadata, Viewport } from 'next'
-import { Inter, JetBrains_Mono } from 'next/font/google'
+import { Geist, Geist_Mono, Newsreader } from 'next/font/google'
 import './globals.css'
 import { Providers } from './providers'
 import { RouteAnalytics } from './route-analytics'
 
-const inter = Inter({
+// Geist for the interface, Newsreader (a text serif) for the assistant's answers
+// and headlines, Geist Mono for code.
+const geist = Geist({
   subsets: ['latin'],
-  variable: '--font-inter',
+  variable: '--font-geist',
   display: 'swap',
 })
 
-const jetbrainsMono = JetBrains_Mono({
+const newsreader = Newsreader({
   subsets: ['latin'],
-  variable: '--font-jetbrains-mono',
+  variable: '--font-newsreader',
+  display: 'swap',
+})
+
+const geistMono = Geist_Mono({
+  subsets: ['latin'],
+  variable: '--font-geist-mono',
   display: 'swap',
 })
 
@@ -41,8 +49,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#ffffff' },
-    { media: '(prefers-color-scheme: dark)', color: '#0a0a0c' },
+    { media: '(prefers-color-scheme: light)', color: '#f9fbfc' },
+    { media: '(prefers-color-scheme: dark)', color: '#0d141c' },
   ],
 }
 
@@ -55,7 +63,7 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${inter.variable} ${jetbrainsMono.variable}`}
+      className={`${geist.variable} ${newsreader.variable} ${geistMono.variable}`}
     >
       <body className="bg-background font-sans antialiased">
         <Providers>{children}</Providers>

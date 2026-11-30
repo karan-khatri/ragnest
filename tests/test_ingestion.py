@@ -43,14 +43,28 @@ def _fake_runtime() -> RuntimeRagConfig:
     )
 
 
+def _fake_embedder(embed: object) -> MagicMock:
+    """Mirrors EmbeddingProvider's default embed_documents(): one embed()
+    call per text, so an embed() that raises makes the whole batch raise -
+    which is what sends ingestion into its per-chunk splitting fallback."""
+    embedder = MagicMock()
+    embedder.embed = embed
+
+    async def embed_documents(texts: list[str]) -> list[list[float]]:
+        return [await embedder.embed(text) for text in texts]
+
+    embedder.embed_documents = embed_documents
+    return embedder
+
+
 async def test_ingest_document_completes_and_upserts() -> None:
     document = _fake_document("doc-123")
 
-    fake_embeddings = MagicMock()
-    fake_embeddings.embed = AsyncMock(return_value=[0.1, 0.2, 0.3])
+    fake_embeddings = _fake_embedder(AsyncMock(return_value=[0.1, 0.2, 0.3]))
 
     fake_vector_store = MagicMock()
     fake_vector_store.upsert_chunks = AsyncMock()
+    fake_vector_store.delete_chunks_for_document = AsyncMock()
 
     fake_update_status = AsyncMock()
 
@@ -68,6 +82,8 @@ async def test_ingest_document_completes_and_upserts() -> None:
     ):
         await ingest_document(document, PDF_HEADER)
 
+    # Whatever an earlier run stored is replaced, not added to.
+    fake_vector_store.delete_chunks_for_document.assert_awaited_once_with("doc-123")
     fake_vector_store.upsert_chunks.assert_awaited_once_with(
         "doc-123",
         "owner-1",
@@ -78,6 +94,8 @@ async def test_ingest_document_completes_and_upserts() -> None:
         [[0.1, 0.2, 0.3]],
         [1],
         [None],
+        page_labels=[None],
+        parent_keys=[None],
     )
     fake_update_status.assert_awaited_once_with(
         "doc-123",
@@ -98,11 +116,11 @@ async def test_ingest_document_splits_a_chunk_that_exceeds_the_context_length() 
             )
         return [0.1]
 
-    fake_embeddings = MagicMock()
-    fake_embeddings.embed = fake_embed
+    fake_embeddings = _fake_embedder(fake_embed)
 
     fake_vector_store = MagicMock()
     fake_vector_store.upsert_chunks = AsyncMock()
+    fake_vector_store.delete_chunks_for_document = AsyncMock()
     fake_update_status = AsyncMock()
 
     with (
@@ -138,11 +156,11 @@ async def test_ingest_document_skips_an_unembeddable_chunk_but_completes_with_th
             raise EmbeddingError("Ollama embeddings request failed (500): unrecoverable error")
         return [0.5]
 
-    fake_embeddings = MagicMock()
-    fake_embeddings.embed = fake_embed
+    fake_embeddings = _fake_embedder(fake_embed)
 
     fake_vector_store = MagicMock()
     fake_vector_store.upsert_chunks = AsyncMock()
+    fake_vector_store.delete_chunks_for_document = AsyncMock()
     fake_update_status = AsyncMock()
 
     with (
@@ -175,8 +193,7 @@ async def test_ingest_document_raises_when_every_chunk_is_unembeddable() -> None
     async def fake_embed(text: str) -> list[float]:
         raise EmbeddingError("Ollama embeddings request failed (500): unrecoverable error")
 
-    fake_embeddings = MagicMock()
-    fake_embeddings.embed = fake_embed
+    fake_embeddings = _fake_embedder(fake_embed)
 
     with (
         patch("app.services.ingestion.get_embeddings", return_value=fake_embeddings),

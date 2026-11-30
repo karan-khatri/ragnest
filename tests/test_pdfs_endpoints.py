@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -142,7 +143,9 @@ def test_uploader_can_delete_their_own_document() -> None:
         response = client.delete(f"/api/v1/pdfs/{document_id}", headers=headers)
 
     assert response.status_code == 200
-    fake_storage.delete_object.assert_awaited_once()
+    # The PDF itself, plus the parsed-JSON key (a no-op for non-Docling docs).
+    deleted_keys = [call.args[0] for call in fake_storage.delete_object.await_args_list]
+    assert len(deleted_keys) == 2 and deleted_keys[1].startswith("parsed/")
     fake_vector_store.delete_chunks_for_document.assert_awaited_once_with(document_id)
 
     listing = client.get(
@@ -176,7 +179,7 @@ def test_deleting_a_document_is_idempotent() -> None:
 
     assert first.status_code == 200
     assert second.status_code == 404
-    fake_storage.delete_object.assert_awaited_once()
+    assert fake_storage.delete_object.await_count == 2  # PDF + parsed key, once each
 
 
 def test_non_uploader_without_delete_permission_cannot_delete_a_shared_document() -> None:
@@ -204,3 +207,101 @@ def test_non_uploader_without_delete_permission_cannot_delete_a_shared_document(
 
     forbidden = client.delete(f"/api/v1/pdfs/{upload['document_id']}", headers=member_headers)
     assert forbidden.status_code == 403
+
+
+def _presign_docling_upload(client: TestClient, headers: dict[str, str], workspace_id: str, parser: str) -> str:
+    return client.post(
+        "/api/v1/pdfs/presign",
+        json={"workspace_id": workspace_id, "file_names": ["book.pdf"], "parser": parser},
+        headers=headers,
+    ).json()["data"][0]["document_id"]
+
+
+async def test_parsed_presign_for_an_awaiting_docling_document() -> None:
+    from app.services.documents import update_status
+
+    client = TestClient(app)
+    token = _register_and_login(client, "docling-owner@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+    document_id = _presign_docling_upload(client, headers, workspace_id, "docling")
+    assert client.get(f"/api/v1/pdfs/{document_id}", headers=headers).json()["data"]["parser"] == "docling"
+
+    # Still "pending": allowed, because the upload dialog sends the ZIP straight
+    # after the PDF, before the worker has seen either.
+    early = client.post(f"/api/v1/pdfs/{document_id}/parsed/presign", headers=headers)
+    assert early.status_code == 200
+
+    # Mid-processing: not allowed.
+    await update_status(document_id, "processing")
+    busy = client.post(f"/api/v1/pdfs/{document_id}/parsed/presign", headers=headers)
+    assert busy.status_code == 409
+
+    await update_status(document_id, "awaiting_parse")
+    response = client.post(f"/api/v1/pdfs/{document_id}/parsed/presign", headers=headers)
+
+    assert response.status_code == 200
+    fields = response.json()["data"]["upload_fields"]
+    assert fields["key"] == f"parsed/{document_id}/parts.zip"
+
+
+async def test_parsed_presign_rejected_for_a_pymupdf_document_and_for_strangers() -> None:
+    from app.services.documents import update_status
+
+    client = TestClient(app)
+    token = _register_and_login(client, "parsed-owner@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+    plain_id = _presign_docling_upload(client, headers, workspace_id, "pymupdf")
+    await update_status(plain_id, "awaiting_parse")
+    assert client.post(f"/api/v1/pdfs/{plain_id}/parsed/presign", headers=headers).status_code == 400
+
+    docling_id = _presign_docling_upload(client, headers, workspace_id, "docling")
+    await update_status(docling_id, "awaiting_parse")
+    other = _register_and_login(client, "parsed-stranger@example.com")
+    other_headers = {"Authorization": f"Bearer {other}"}
+    assert client.post(f"/api/v1/pdfs/{docling_id}/parsed/presign", headers=other_headers).status_code == 404
+
+
+async def test_listing_says_when_a_parsed_zip_is_waiting_to_be_processed() -> None:
+    """The page has to know after a refresh, while the status still reads
+    "awaiting_parse" because the worker is busy."""
+    from app.services.documents import update_status
+
+    client = TestClient(app)
+    token = _register_and_login(client, "waiting-zip@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+    document_id = _presign_docling_upload(client, headers, workspace_id, "docling")
+    await update_status(document_id, "awaiting_parse")
+
+    storage = MagicMock()
+    storage.object_modified_at = AsyncMock(return_value=None)
+
+    def flags() -> list[bool]:
+        single = client.get(f"/api/v1/pdfs/{document_id}", headers=headers).json()["data"]
+        listed = client.get("/api/v1/pdfs", params={"workspace_id": workspace_id}, headers=headers)
+        return [single["parsed_upload_pending"], listed.json()["data"][0]["parsed_upload_pending"]]
+
+    with patch("app.services.documents.get_storage", return_value=storage):
+        assert flags() == [False, False]
+
+        storage.object_modified_at.return_value = datetime.now(UTC)
+        assert flags() == [True, True]
+        storage.object_modified_at.assert_awaited_with(f"parsed/{document_id}/parts.zip")
+
+        # Processing that ZIP failed: it is no longer waiting, so offer a retry...
+        await update_status(document_id, "failed", error_message="broken zip")
+        storage.object_modified_at.return_value = datetime.now(UTC) - timedelta(minutes=1)
+        assert flags() == [False, False]
+        # ...until a newer one arrives.
+        storage.object_modified_at.return_value = datetime.now(UTC) + timedelta(minutes=1)
+        assert flags() == [True, True]
+
+        await update_status(document_id, "completed")
+        assert flags() == [False, False]
+
+        # Storage being down must not break the listing.
+        await update_status(document_id, "awaiting_parse")
+        storage.object_modified_at.side_effect = ConnectionError("storage is down")
+        assert flags() == [False, False]

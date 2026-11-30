@@ -6,21 +6,29 @@ import type { Query } from "@tanstack/react-query"
 import { api, unwrap, unwrapVoid } from "@/lib/api/client"
 import type { components } from "@/lib/api/schema"
 
+import { uploadFileToS3 } from "./upload"
+
 export type DocumentStatus = components["schemas"]["DocumentStatus"]
 export type PresignedUpload = components["schemas"]["PresignedUpload"]
+export type Parser = components["schemas"]["PresignRequest"]["parser"]
 
-const ACTIVE_STATUSES = new Set(["pending", "processing"])
+// "awaiting_parse" counts: a ZIP sent along with its PDF moves the document on
+// without any further action on this page.
+const ACTIVE_STATUSES = new Set(["pending", "awaiting_parse", "processing"])
 const POLL_INTERVAL_MS = 3000
 
+function isInFlight(doc: DocumentStatus): boolean {
+  // A retried document still reads "failed" until the worker gets to its ZIP.
+  return doc.parsed_upload_pending || ACTIVE_STATUSES.has(doc.status)
+}
+
 /** Polls every 3s as long as at least one document in the query's data is
- * still pending/processing - shared by every document-list-shaped query
+ * still in flight - shared by every document-list-shaped query
  * below (useDocuments, useDocument, useConversationDocuments), which all
  * need the exact same "stop once nothing's left in flight" behavior. */
 function pollWhileActive<T extends DocumentStatus | DocumentStatus[]>(query: Query<T>): number | false {
   const data = query.state.data
-  const hasActive = Array.isArray(data)
-    ? data.some((doc) => ACTIVE_STATUSES.has(doc.status))
-    : data !== undefined && ACTIVE_STATUSES.has(data.status)
+  const hasActive = Array.isArray(data) ? data.some(isInFlight) : data !== undefined && isInFlight(data)
   return hasActive ? POLL_INTERVAL_MS : false
 }
 
@@ -57,12 +65,14 @@ export function usePresignUploads() {
     mutationFn: async ({
       workspaceId,
       fileNames,
+      parser,
     }: {
       workspaceId: string
       fileNames: string[]
+      parser: Parser
     }): Promise<PresignedUpload[]> => {
       const response = await api.POST("/api/v1/pdfs/presign", {
-        body: { workspace_id: workspaceId, file_names: fileNames },
+        body: { workspace_id: workspaceId, file_names: fileNames, parser },
       })
       return unwrap(response, "Could not start upload")
     },
@@ -74,10 +84,34 @@ export function usePresignConversationUploads(conversationId: string) {
     mutationFn: async (fileNames: string[]): Promise<PresignedUpload[]> => {
       const response = await api.POST("/api/v1/conversations/{conversation_id}/pdfs/presign", {
         params: { path: { conversation_id: conversationId } },
-        body: { file_names: fileNames },
+        body: { file_names: fileNames, parser: "pymupdf" },
       })
       return unwrap(response, "Could not start upload")
     },
+  })
+}
+
+export function useUploadParsedZip() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({
+      documentId,
+      file,
+      onProgress,
+    }: {
+      documentId: string
+      file: File
+      onProgress?: (percent: number) => void
+    }): Promise<void> => {
+      const response = await api.POST("/api/v1/pdfs/{document_id}/parsed/presign", {
+        params: { path: { document_id: documentId } },
+      })
+      const upload = unwrap(response, "Could not start upload")
+      await uploadFileToS3(upload.upload_url, upload.upload_fields, file, onProgress)
+    },
+    // Returned, so the upload counts as finished only once the refreshed
+    // document says its ZIP is waiting.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["documents"] }),
   })
 }
 
