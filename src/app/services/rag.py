@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from app.core.config import get_settings
 from app.core.logging import get_rag_pipeline_logger, redact_secrets
 from app.db.models import Message
+from app.services import citation_markers
 from app.services.embeddings import get_embeddings
 from app.services.llm import LLMProvider, collect_response, get_llm_provider
 from app.services.rag_retrieval import Intent, RetrievalContext, get_strategy
@@ -68,7 +69,9 @@ _COMPRESSION_SYSTEM_PROMPT = (
     "You are given several labeled document excerpts and a user's question. For "
     "each excerpt, extract only the sentences relevant to the question, verbatim "
     "- do not paraphrase, summarize, or add anything not in the original text. "
-    "Keep each excerpt's [filename] label before its kept sentences. Omit "
+    "Keep each excerpt's label (everything in front of its text, such as "
+    "[report.pdf] or [1] (report.pdf)) exactly as written before its kept "
+    "sentences, and never put text from different excerpts under one label. Omit "
     "excerpts with nothing relevant entirely."
 )
 
@@ -96,13 +99,18 @@ class Citation:
     # it still matches after the index is rebuilt.
     document_id: str | None = None
     passage: str | None = None
+    # The number this passage had in the prompt, and whether the answer cited it.
+    # `cited` stays None when the answer cited nothing: then nothing is known.
+    ref: int | None = None
+    cited: bool | None = None
 
 
 def citation_to_dict(citation: Citation) -> dict[str, object]:
     """Fields that don't apply are left out: `url` only appears on web results,
-    `document_id` and `passage` only on document ones."""
+    `document_id` and `passage` only on document ones, `ref` and `cited` only
+    when passages were numbered and the answer cited some."""
     data = dataclasses.asdict(citation)
-    for optional in ("url", "page_label", "document_id", "passage"):
+    for optional in ("url", "page_label", "document_id", "passage", "ref", "cited"):
         if data[optional] is None:
             del data[optional]
     return data
@@ -131,8 +139,15 @@ class PipelineStage:
     label: str
 
 
+def _label(chunk: dict[str, object]) -> str:
+    """What stands in front of a passage in the prompt: its citation number when
+    it has one, and its file."""
+    filename = chunk.get("filename", "unknown")
+    return f"[{chunk['ref']}] ({filename})" if "ref" in chunk else f"[{filename}]"
+
+
 def _join_raw_chunks(chunks: list[dict[str, object]]) -> str:
-    return "\n\n".join(f"[{chunk.get('filename', 'unknown')}] {chunk.get('text', '')}" for chunk in chunks)
+    return "\n\n".join(f"{_label(chunk)} {chunk.get('text', '')}" for chunk in chunks)
 
 
 async def _collect(provider: LLMProvider, messages: list[dict[str, str]], runtime: RuntimeRagConfig) -> str:
@@ -189,6 +204,20 @@ def _parse_classify_and_rewrite(raw: str, original_query: str) -> RewriteResult:
     return RewriteResult(query=query, intent=intent, entities=entities)
 
 
+def _history_messages(history: list[Message]) -> list[dict[str, str]]:
+    """Earlier turns as the model sees them: past answers without their citation
+    numbers, which referred to passages this turn doesn't have."""
+    return [
+        {
+            "role": message.role,
+            "content": citation_markers.strip_markers(message.content)
+            if message.role == "assistant"
+            else message.content,
+        }
+        for message in history
+    ]
+
+
 async def _classify_and_rewrite(query: str, history: list[Message], runtime: RuntimeRagConfig) -> RewriteResult:
     """Rewrites the query into a standalone search query and classifies its
     intent in one LLM call, using recent history so follow-ups ("what about
@@ -206,7 +235,7 @@ async def _classify_and_rewrite(query: str, history: list[Message], runtime: Run
     messages: list[dict[str, str]] = [
         {"role": "system", "content": _CLASSIFY_AND_REWRITE_SYSTEM_PROMPT}
     ]
-    messages.extend({"role": message.role, "content": message.content} for message in recent_history)
+    messages.extend(_history_messages(recent_history))
     messages.append(
         {"role": "user", "content": f"Classify and rewrite this question for search: {query}"}
     )
@@ -284,6 +313,11 @@ async def _compress_context(query: str, chunks: list[dict[str, object]], runtime
         logger.warning("CONTEXT COMPRESSION returned empty output - falling back to raw chunks")
         return raw_context
 
+    labels = [f"[{chunk['ref']}]" for chunk in chunks if "ref" in chunk]
+    if labels and not any(label in compressed for label in labels):
+        logger.warning("CONTEXT COMPRESSION dropped the passage numbers - falling back to raw chunks")
+        return raw_context
+
     logger.info(
         "CONTEXT COMPRESSION result: %d chars -> %d chars", len(raw_context), len(compressed)
     )
@@ -307,23 +341,30 @@ async def _expand_to_sections(top_chunks: list[dict[str, object]]) -> list[dict[
     the whole section around the best ones. For the top few chunks that carry a
     parent_key, swap the chunk's text for its section's text when the section
     fits PARENT_CONTEXT_MAX_CHARS (a huge section stays as the focused chunk).
-    A section is included once, at the rank of its best chunk. Chunks without a
-    parent_key (older documents, char/semantic chunking) pass through
-    untouched. Any failure falls back to the plain chunks."""
+    A section is included once, at the rank of its best chunk, and lists the
+    chunks it stands for under "members". Chunks without a parent_key (older
+    documents, char/semantic chunking) pass through untouched, as do further
+    chunks of a section that wasn't widened. Any failure falls back to the plain
+    chunks."""
     settings = get_settings()
     if not settings.parent_context_enabled:
         return top_chunks
     expanded: list[dict[str, object]] = []
-    seen: set[tuple[object, object]] = set()
+    sections: dict[tuple[object, object], list[dict[str, object]]] = {}  # widened ones -> members
+    tried: set[tuple[object, object]] = set()
     widened = 0
     for chunk in top_chunks:
         key = (chunk.get("document_id"), chunk.get("parent_key"))
         if not chunk.get("parent_key"):
             expanded.append(chunk)
             continue
-        if key in seen:
-            continue  # this section is already in, via a better-ranked chunk
-        seen.add(key)
+        if key in sections:
+            sections[key].append(chunk)  # already in, via a better-ranked chunk
+            continue
+        if key in tried:
+            expanded.append(chunk)
+            continue
+        tried.add(key)
         if widened >= settings.parent_context_max_chunks:
             expanded.append(chunk)
             continue
@@ -336,11 +377,24 @@ async def _expand_to_sections(top_chunks: list[dict[str, object]]) -> list[dict[
             continue
         section_text = _join_section(siblings)
         if siblings and len(section_text) <= settings.parent_context_max_chars:
-            expanded.append({**chunk, "text": section_text})
+            sections[key] = [chunk]
+            expanded.append({**chunk, "text": section_text, "members": sections[key]})
         else:
             expanded.append(chunk)
     logger.info("PARENT CONTEXT: %d chunk(s) -> %d context block(s)", len(top_chunks), len(expanded))
     return expanded
+
+
+def _number_blocks(blocks: list[dict[str, object]]) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """Numbers the prompt's passages from 1. Returns them, and the retrieved
+    chunks behind them, each carrying its passage's number."""
+    numbered = [{**block, "ref": ref} for ref, block in enumerate(blocks, start=1)]
+    chunks = [
+        {**member, "ref": block["ref"]}
+        for block in numbered
+        for member in block.get("members", [block])  # type: ignore[attr-defined]
+    ]
+    return numbered, chunks
 
 
 def _build_citations(chunks: list[dict[str, object]]) -> list[Citation]:
@@ -353,6 +407,7 @@ def _build_citations(chunks: list[dict[str, object]]) -> list[Citation]:
             page_label=chunk.get("page_label") or None,
             document_id=str(chunk["document_id"]) if chunk.get("document_id") else None,
             passage=str(chunk["text"]) if chunk.get("text") else None,
+            ref=chunk.get("ref"),  # type: ignore[arg-type]
         )
         for chunk in chunks
     ]
@@ -426,8 +481,6 @@ async def stream_chat_response(
             [chunk.get("id") for chunk in top_chunks],
         )
 
-    citations = _build_citations(top_chunks)
-
     web_results: list[WebResult] = []
     web_search = get_web_search()
     if (
@@ -442,10 +495,6 @@ async def stream_chat_response(
             )
         except WebSearchError as exc:
             logger.warning("WEB SEARCH failed (%s) - answering from the documents only", exc)
-        citations += [
-            Citation(document=result.title, page=None, section=None, score=0.0, url=result.url)
-            for result in web_results
-        ]
         logger.info("WEB SEARCH: %d result(s) added for query=%r", len(web_results), rewrite_result.query)
 
     # Compression judges relevance against the user's actual question, not the
@@ -456,9 +505,28 @@ async def stream_chat_response(
     if runtime.enable_context_compression and top_chunks:
         yield PipelineStage(stage="compress", label="Preparing context…")
     context_chunks = await _expand_to_sections(top_chunks)
+    # With citations on, every passage gets a number the answer can cite.
+    numbered = runtime.enable_citations
+    if numbered:
+        context_chunks, cited_chunks = _number_blocks(context_chunks)
+    else:
+        cited_chunks = top_chunks
+    citations = _build_citations(cited_chunks)
+    first_web_ref = len(context_chunks) + 1 if numbered else None
+    citations += [
+        Citation(
+            document=result.title,
+            page=None,
+            section=None,
+            score=0.0,
+            url=result.url,
+            ref=None if first_web_ref is None else first_web_ref + index,
+        )
+        for index, result in enumerate(web_results)
+    ]
     context = await _compress_context(query, context_chunks, runtime)
     if web_results:
-        context = (context + "\n\n" if context else "") + format_web_context(web_results)
+        context = (context + "\n\n" if context else "") + format_web_context(web_results, first_web_ref)
 
     yield PipelineStage(stage="generate", label="Generating your answer…")
 
@@ -469,8 +537,11 @@ async def stream_chat_response(
             context=context or "No relevant documents found."
         )
     )
+    # Added after the prompt, so an admin's own system prompt gets it too.
+    if numbered and context and rewrite_result.intent != Intent.TRANSLATION:
+        system_content = f"{system_content}\n\n{citation_markers.INSTRUCTION}"
     messages: list[dict[str, str]] = [{"role": "system", "content": system_content}]
-    messages.extend({"role": message.role, "content": message.content} for message in history)
+    messages.extend(_history_messages(history))
     messages.append({"role": "user", "content": query})
 
     logger.info(
@@ -502,6 +573,11 @@ async def stream_chat_response(
         resolved_model,
     )
     logger.debug("FINAL GENERATION answer: %r", answer)
+
+    used = citation_markers.cited_numbers(answer) & {citation.ref for citation in citations}
+    if used:
+        citations = [dataclasses.replace(citation, cited=citation.ref in used) for citation in citations]
+    logger.info("CITATIONS used by the answer: %s", sorted(used) if used else "none marked")
     logger.info("PIPELINE END conversation_id=%s", conversation_id)
 
     yield ChatResult(citations=citations, llm_provider=resolved_provider, llm_model=resolved_model)
@@ -510,6 +586,7 @@ async def stream_chat_response(
 async def generate_conversation_title(query: str, answer: str) -> str:
     """Called once, after a conversation's first exchange, to replace the
     default placeholder title."""
+    answer = citation_markers.strip_markers(answer)
     messages = [
         {"role": "system", "content": _TITLE_SYSTEM_PROMPT},
         {"role": "user", "content": f"User: {query}\nAssistant: {answer}"},

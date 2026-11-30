@@ -1337,6 +1337,10 @@ export interface components {
             document_id?: string | null;
             /** Passage */
             passage?: string | null;
+            /** Ref */
+            ref?: number | null;
+            /** Cited */
+            cited?: boolean | null;
         };
         /** ConversationDetail */
         ConversationDetail: {

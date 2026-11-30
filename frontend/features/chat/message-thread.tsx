@@ -7,10 +7,12 @@ import remarkGfm from "remark-gfm"
 
 import { LogoMark } from "@/components/brand/logo"
 import { Alert } from "@/components/ui/alert"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { SourceTarget } from "@/features/sources/types"
 
 import type { Citation, Message } from "./api"
+import { remarkCitations, SOURCE_HREF } from "./citation-markers"
 import type { PipelineStageEvent } from "./stream"
 
 interface MessageThreadProps {
@@ -155,13 +157,101 @@ function MessageBubble({ message, onOpenSource }: { message: Message; onOpenSour
   return (
     <div>
       <div className="answer">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+        <Answer text={message.content} citations={message.citations ?? []} onOpenSource={onOpenSource} />
       </div>
       <CitationList citations={message.citations ?? []} onOpenSource={onOpenSource} />
       {message.llm_model ? (
         <p className="mt-3 text-xs text-muted-foreground/70">{message.llm_model}</p>
       ) : null}
     </div>
+  )
+}
+
+/** The answer's text, with each "[2]" turned into a way to that passage. */
+function Answer({
+  text,
+  citations,
+  onOpenSource,
+}: {
+  text: string
+  citations: Citation[]
+  onOpenSource?: OpenSource
+}) {
+  const refs = new Set(citations.flatMap((c) => (c.cited && c.ref ? [c.ref] : [])))
+  if (refs.size === 0) return <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, remarkCitations(refs)]}
+      components={{
+        a: ({ href, children, node: _node, ...props }) =>
+          href?.startsWith(SOURCE_HREF) ? (
+            <SourceMarker
+              number={Number(href.slice(SOURCE_HREF.length))}
+              citations={citations}
+              onOpenSource={onOpenSource}
+            />
+          ) : (
+            <a href={href} {...props}>
+              {children}
+            </a>
+          ),
+      }}
+    >
+      {text}
+    </ReactMarkdown>
+  )
+}
+
+function SourceMarker({
+  number,
+  citations,
+  onOpenSource,
+}: {
+  number: number
+  citations: Citation[]
+  onOpenSource?: OpenSource
+}) {
+  const behind = citations.filter((c) => c.ref === number)
+  const first = behind[0]
+  const className =
+    "mx-px inline-flex h-4 min-w-4 -translate-y-1.5 items-center justify-center rounded bg-mark px-1 font-sans text-[10px] leading-none font-semibold tabular-nums text-mark-foreground"
+  const interactive =
+    "cursor-pointer hover:ring-2 hover:ring-primary/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+  if (!first) return <span className={className}>{number}</span>
+
+  const page = pageOf(first)
+  const label = [`Source ${number}`, first.document, page ? `page ${page}` : null].filter(Boolean).join(", ")
+  if (first.url) {
+    return (
+      <a
+        href={first.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={label}
+        title={label}
+        // Not styled as a link of the answer.
+        className={`${className} ${interactive} !text-mark-foreground !no-underline`}
+      >
+        {number}
+      </a>
+    )
+  }
+  const target = targetOf(
+    first,
+    behind.flatMap((c) => (c.document_id === first.document_id && c.passage ? [c.passage] : [])),
+  )
+  if (!target || !onOpenSource) return <span className={className}>{number}</span>
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={() => onOpenSource({ ...target })}
+      className={`${className} ${interactive}`}
+    >
+      {number}
+    </button>
   )
 }
 
@@ -190,42 +280,91 @@ function targetOf(citation: Citation, passages: string[]): SourceTarget | null {
   }
 }
 
-function CitationList({ citations, onOpenSource }: { citations: Citation[]; onOpenSource?: OpenSource }) {
-  // The same section can be retrieved through several chunks; show it once,
-  // keeping every chunk's text to mark in the reader.
-  const grouped = new Map<string, { citation: Citation; passages: string[] }>()
+interface SourceGroup {
+  key: string
+  citation: Citation
+  passages: string[]
+  /** The numbers the answer used for this place, if any. */
+  refs: number[]
+}
+
+/** One entry per place in a document: the same section is often retrieved through
+ * several chunks, and every chunk's text is marked in the reader. */
+function groupByPlace(citations: Citation[]): SourceGroup[] {
+  const groups = new Map<string, SourceGroup>()
   for (const citation of citations) {
     const key = `${citation.document_id ?? ""}|${citationKey(citation)}`
-    const group = grouped.get(key) ?? { citation, passages: [] }
+    const group = groups.get(key) ?? { key, citation, passages: [], refs: [] }
     if (citation.passage) group.passages.push(citation.passage)
-    grouped.set(key, group)
+    if (citation.cited && citation.ref && !group.refs.includes(citation.ref)) group.refs.push(citation.ref)
+    groups.set(key, group)
   }
-  const unique = Array.from(grouped)
-  if (unique.length === 0) return null
+  return Array.from(groups.values())
+}
+
+/** The sources the answer cited, with whatever else was searched folded away.
+ * When the answer cited nothing (or predates citing), every source is listed. */
+function CitationList({ citations, onOpenSource }: { citations: Citation[]; onOpenSource?: OpenSource }) {
+  const answerCited = citations.some((c) => c.cited)
+  const used = groupByPlace(answerCited ? citations.filter((c) => c.cited) : citations)
+  used.sort((a, b) => Math.min(...a.refs, Infinity) - Math.min(...b.refs, Infinity) || 0)
+  const shown = new Set(used.map((group) => group.key))
+  // A place with both a cited and an uncited chunk is listed once, as used.
+  const others = answerCited
+    ? groupByPlace(citations.filter((c) => !c.cited)).filter((group) => !shown.has(group.key))
+    : []
+  if (used.length === 0) return null
 
   return (
     <div className="mt-5">
       <p className="mb-2 text-xs font-medium text-muted-foreground">
-        {unique.length === 1 ? "Source" : `${unique.length} sources`}
+        {used.length === 1 ? "Source" : `${used.length} sources`}
       </p>
-      <ul className="flex flex-wrap gap-2">
-        {unique.map(([key, { citation, passages }]) => {
-          const target = targetOf(citation, passages)
-          return (
-            <li key={key} className="max-w-full">
-              <SourceChip
-                citation={citation}
-                onOpen={target && onOpenSource ? () => onOpenSource({ ...target }) : undefined}
-              />
-            </li>
-          )
-        })}
-      </ul>
+      <SourceChips groups={used} onOpenSource={onOpenSource} />
+      {others.length > 0 ? (
+        <Collapsible className="mt-3">
+          <CollapsibleTrigger className="w-auto justify-start gap-1 text-xs text-muted-foreground hover:text-foreground">
+            Also searched ({others.length})
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <div className="pt-2">
+              <SourceChips groups={others} onOpenSource={onOpenSource} />
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
+      ) : null}
     </div>
   )
 }
 
-function SourceChip({ citation, onOpen }: { citation: Citation; onOpen?: () => void }) {
+function SourceChips({ groups, onOpenSource }: { groups: SourceGroup[]; onOpenSource?: OpenSource }) {
+  return (
+    <ul className="flex flex-wrap gap-2">
+      {groups.map(({ key, citation, passages, refs }) => {
+        const target = targetOf(citation, passages)
+        return (
+          <li key={key} className="max-w-full">
+            <SourceChip
+              citation={citation}
+              refs={refs}
+              onOpen={target && onOpenSource ? () => onOpenSource({ ...target }) : undefined}
+            />
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function SourceChip({
+  citation,
+  refs,
+  onOpen,
+}: {
+  citation: Citation
+  refs: number[]
+  onOpen?: () => void
+}) {
   const page = pageOf(citation)
   const isWeb = Boolean(citation.url)
   const Icon = isWeb ? Globe : FileText
@@ -235,6 +374,11 @@ function SourceChip({ citation, onOpen }: { citation: Citation; onOpen?: () => v
 
   const content = (
     <>
+      {refs.length > 0 ? (
+        <span className="shrink-0 font-semibold tabular-nums text-primary">
+          {[...refs].sort((a, b) => a - b).join(", ")}
+        </span>
+      ) : null}
       <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 truncate font-medium text-foreground/90">{citation.document}</span>
       {page ? (

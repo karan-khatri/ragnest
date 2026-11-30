@@ -310,6 +310,8 @@ Every path still shares the same reranker and citation-building step; only what 
 
 Selecting a document source under an answer opens that document in an in-app PDF reader, at the cited page with the retrieved passage highlighted (`GET /api/v1/pdfs/{id}/file` returns a short-lived link). Highlighting matches the passage against the page's text, so it can be partial where text was cleaned up during ingestion. Answers saved before this feature have sources that can't be opened.
 
+With **Show citations** on, passages are numbered in the prompt and the model is asked to cite them. The answer's numbers open the cited passage, the cited sources are listed, and the rest are folded under **Also searched**. This relies on the model following the instruction; if an answer cites nothing, every retrieved source is listed.
+
 ### Switching models
 
 Admins change the LLM, embedding model and reranker at runtime in **AI Pipeline** settings; no `.env` edit or restart is needed. Changing the embedding model requires rebuilding the index for existing documents (**Rebuild Index** on the Indexing tab). Standard documents are re-chunked and re-embedded; Docling documents keep their chunks and only get new vectors. The current index stays in use until the rebuild succeeds. Until you rebuild after changing the model, chat falls back to keyword search or ranks poorly. Supporting a new API protocol means one new adapter in `src/app/services/llm/` or `src/app/services/embeddings/` plus a branch in its factory.

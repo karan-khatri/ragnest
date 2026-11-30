@@ -33,6 +33,10 @@ class Citation(BaseModel):
     # Absent on web results and on answers saved before sources could be opened.
     document_id: str | None = None
     passage: str | None = None
+    # The number the answer cites this passage by, and whether it did. Absent when
+    # the answer cited nothing.
+    ref: int | None = None
+    cited: bool | None = None
 
 
 class MessageResponse(BaseModel):
