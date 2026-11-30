@@ -118,8 +118,9 @@ class DuckDuckGoSearch(WebSearchProvider):
 def get_web_search() -> WebSearchProvider | None:
     """None when web search is disabled or not configured."""
     settings = get_settings()
-    provider = settings.web_search_provider.lower()
-    if provider == "none":
+    provider = settings.web_search_provider.strip().lower()
+    # An empty value (WEB_SEARCH_PROVIDER=) means off, not an unknown provider.
+    if provider in ("", "none"):
         return None
     if provider == "duckduckgo":
         return DuckDuckGoSearch()

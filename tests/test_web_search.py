@@ -15,6 +15,7 @@ from app.services.web_search import (
     WebResult,
     WebSearchError,
     format_web_context,
+    get_web_search,
     should_search_web,
 )
 
@@ -26,6 +27,16 @@ def test_should_search_web_when_nothing_was_found() -> None:
 def test_should_search_web_when_best_match_is_weak_but_not_when_strong() -> None:
     assert should_search_web([{"score": 0.05}], 0.15) is True
     assert should_search_web([{"score": 0.9}], 0.15) is False
+
+
+@pytest.mark.parametrize("value", ["", "  ", "none", "None"])
+def test_an_empty_or_none_provider_turns_web_search_off(value: str) -> None:
+    get_web_search.cache_clear()
+
+    with patch("app.services.web_search.get_settings", return_value=MagicMock(web_search_provider=value)):
+        assert get_web_search() is None
+
+    get_web_search.cache_clear()
 
 
 def test_missing_score_is_not_treated_as_a_weak_match() -> None:
