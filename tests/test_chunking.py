@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from collections.abc import Awaitable, Callable
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -69,6 +70,37 @@ def test_detect_sections_keeps_preamble_before_first_heading() -> None:
     assert sections[1][:2] == ("Section 1: Alpha", "First sentence.")
 
 
+def _fake_embeddings(embed: Callable[[str], Awaitable[list[float]]]) -> MagicMock:
+    async def embed_documents(sentences: list[str]) -> list[list[float]]:
+        return [await embed(sentence) for sentence in sentences]
+
+    fake = MagicMock()
+    fake.embed_documents = AsyncMock(side_effect=embed_documents)
+    return fake
+
+
+async def test_semantic_chunker_embeds_all_sentences_in_one_request() -> None:
+    """One request per sentence took over 20 minutes for a one-page document
+    on a rate-limited API."""
+    text = "Section 1: Alpha\nAlpha one. Alpha two.\nSection 2: Beta\nBeta one. Beta two."
+
+    async def fake_embed(sentence: str) -> list[float]:
+        return [1.0, 0.0]
+
+    fake_embeddings = _fake_embeddings(fake_embed)
+    settings = MagicMock(semantic_similarity_threshold=0.5, chunk_size=1000)
+
+    with (
+        patch("app.services.chunking.semantic.get_runtime_settings", return_value=settings),
+        patch("app.services.chunking.semantic.get_embeddings", return_value=fake_embeddings),
+    ):
+        await SemanticChunker().chunk(_pages(text))
+
+    fake_embeddings.embed_documents.assert_awaited_once()
+    assert len(fake_embeddings.embed_documents.await_args.args[0]) == 4
+    fake_embeddings.embed.assert_not_called()
+
+
 async def test_semantic_chunker_groups_similar_sentences_and_splits_on_topic_change() -> None:
     text = (
         "Section 1: Alpha\n"
@@ -80,8 +112,7 @@ async def test_semantic_chunker_groups_similar_sentences_and_splits_on_topic_cha
     async def fake_embed(sentence: str) -> list[float]:
         return [1.0, 0.0] if "Alpha" in sentence else [0.0, 1.0]
 
-    fake_embeddings = MagicMock()
-    fake_embeddings.embed = fake_embed
+    fake_embeddings = _fake_embeddings(fake_embed)
     settings = MagicMock(semantic_similarity_threshold=0.5, chunk_size=1000)
 
     with (
@@ -107,8 +138,7 @@ async def test_semantic_chunker_splits_within_a_section_on_similarity_drop() -> 
     async def fake_embed(sentence: str) -> list[float]:
         return [1.0, 0.0] if "Alpha" in sentence else [0.0, 1.0]
 
-    fake_embeddings = MagicMock()
-    fake_embeddings.embed = fake_embed
+    fake_embeddings = _fake_embeddings(fake_embed)
     settings = MagicMock(semantic_similarity_threshold=0.5, chunk_size=1000)
 
     with (
@@ -131,8 +161,7 @@ async def test_semantic_chunker_attributes_chunks_across_a_page_break() -> None:
     async def fake_embed(sentence: str) -> list[float]:
         return [1.0, 0.0] if "Alpha" in sentence else [0.0, 1.0]
 
-    fake_embeddings = MagicMock()
-    fake_embeddings.embed = fake_embed
+    fake_embeddings = _fake_embeddings(fake_embed)
     settings = MagicMock(semantic_similarity_threshold=0.5, chunk_size=1000)
 
     with (

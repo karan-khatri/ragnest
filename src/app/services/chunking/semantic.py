@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from itertools import islice
 
 import pysbd
 
@@ -16,6 +17,8 @@ from app.services.pdf_extraction import PageText
 from app.services.rag_settings import get_runtime_settings
 
 logger = get_rag_pipeline_logger()
+
+_EMBED_BATCH_SIZE = 64
 
 # Matches literal markdown headers ("# Title") and common non-markdown
 # heading conventions PDF-extracted text actually contains - there's no real
@@ -84,8 +87,20 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     return dot / (norm_a * norm_b)
 
 
-async def _semantic_group(
-    sentences: list[str], offsets: list[int], threshold: float, max_chars: int
+async def _embed_sentences(sentences: list[str]) -> list[list[float]]:
+    """In batches: one request per sentence takes minutes against a rate-limited
+    API, even for a one-page document."""
+    if not sentences:
+        return []
+    embeddings = await get_embeddings()
+    vectors: list[list[float]] = []
+    for start in range(0, len(sentences), _EMBED_BATCH_SIZE):
+        vectors.extend(await embeddings.embed_documents(sentences[start : start + _EMBED_BATCH_SIZE]))
+    return vectors
+
+
+def _semantic_group(
+    sentences: list[str], vectors: list[list[float]], offsets: list[int], threshold: float, max_chars: int
 ) -> list[tuple[str, int]]:
     """Greedily groups consecutive sentences into a chunk while they stay
     semantically similar (cosine similarity to the chunk's running-average
@@ -95,15 +110,13 @@ async def _semantic_group(
     if not sentences:
         return []
 
-    embeddings = await get_embeddings()
     chunks: list[tuple[str, int]] = []
     current_sentences = [sentences[0]]
     current_offset = offsets[0]
-    current_vector = await embeddings.embed(sentences[0])
+    current_vector = vectors[0]
     current_len = len(sentences[0])
 
-    for sentence, offset in zip(sentences[1:], offsets[1:], strict=True):
-        sentence_vector = await embeddings.embed(sentence)
+    for sentence, sentence_vector, offset in zip(sentences[1:], vectors[1:], offsets[1:], strict=True):
         similarity = _cosine_similarity(current_vector, sentence_vector)
         fits = current_len + len(sentence) + 1 <= max_chars
 
@@ -149,12 +162,18 @@ class SemanticChunker(ChunkingStrategy):
         sections = _detect_sections(stripped)
         logger.info("SEMANTIC CHUNKING detected %d section(s)", len(sections))
 
+        segmented: list[list[str]] = [self._segmenter.segment(body) for _, body, _ in sections]
+        vectors = iter(await _embed_sentences([sentence for group in segmented for sentence in group]))
+
         chunks: list[Chunk] = []
-        for heading, body, body_offset in sections:
-            sentences: list[str] = self._segmenter.segment(body)
+        for (heading, body, body_offset), sentences in zip(sections, segmented, strict=True):
             offsets = _sentence_offsets(body, sentences)
-            grouped = await _semantic_group(
-                sentences, offsets, settings.semantic_similarity_threshold, settings.chunk_size
+            grouped = _semantic_group(
+                sentences,
+                list(islice(vectors, len(sentences))),
+                offsets,
+                settings.semantic_similarity_threshold,
+                settings.chunk_size,
             )
             for group_text, group_offset in grouped:
                 absolute_offset = leading_trim + body_offset + group_offset
