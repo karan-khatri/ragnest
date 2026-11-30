@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -260,3 +261,47 @@ async def test_parsed_presign_rejected_for_a_pymupdf_document_and_for_strangers(
     other = _register_and_login(client, "parsed-stranger@example.com")
     other_headers = {"Authorization": f"Bearer {other}"}
     assert client.post(f"/api/v1/pdfs/{docling_id}/parsed/presign", headers=other_headers).status_code == 404
+
+
+async def test_listing_says_when_a_parsed_zip_is_waiting_to_be_processed() -> None:
+    """The page has to know after a refresh, while the status still reads
+    "awaiting_parse" because the worker is busy."""
+    from app.services.documents import update_status
+
+    client = TestClient(app)
+    token = _register_and_login(client, "waiting-zip@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    workspace_id = _personal_workspace_id(client, headers)
+    document_id = _presign_docling_upload(client, headers, workspace_id, "docling")
+    await update_status(document_id, "awaiting_parse")
+
+    storage = MagicMock()
+    storage.object_modified_at = AsyncMock(return_value=None)
+
+    def flags() -> list[bool]:
+        single = client.get(f"/api/v1/pdfs/{document_id}", headers=headers).json()["data"]
+        listed = client.get("/api/v1/pdfs", params={"workspace_id": workspace_id}, headers=headers)
+        return [single["parsed_upload_pending"], listed.json()["data"][0]["parsed_upload_pending"]]
+
+    with patch("app.services.documents.get_storage", return_value=storage):
+        assert flags() == [False, False]
+
+        storage.object_modified_at.return_value = datetime.now(UTC)
+        assert flags() == [True, True]
+        storage.object_modified_at.assert_awaited_with(f"parsed/{document_id}/parts.zip")
+
+        # Processing that ZIP failed: it is no longer waiting, so offer a retry...
+        await update_status(document_id, "failed", error_message="broken zip")
+        storage.object_modified_at.return_value = datetime.now(UTC) - timedelta(minutes=1)
+        assert flags() == [False, False]
+        # ...until a newer one arrives.
+        storage.object_modified_at.return_value = datetime.now(UTC) + timedelta(minutes=1)
+        assert flags() == [True, True]
+
+        await update_status(document_id, "completed")
+        assert flags() == [False, False]
+
+        # Storage being down must not break the listing.
+        await update_status(document_id, "awaiting_parse")
+        storage.object_modified_at.side_effect = ConnectionError("storage is down")
+        assert flags() == [False, False]

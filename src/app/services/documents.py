@@ -133,6 +133,29 @@ async def list_all_documents_for_workspace(workspace_id: str) -> list[Document]:
         return list(result.scalars().all())
 
 
+async def parsed_upload_pending(document: Document) -> bool:
+    """Whether a Docling document's parsed ZIP is in storage and still to be
+    processed. The status alone can't say: it changes only once the worker gets
+    to the upload, which can be long after it arrived."""
+    if document.parser != "docling" or document.status not in PARSED_UPLOAD_ALLOWED_STATUSES:
+        return False
+    try:
+        received = await get_storage().object_modified_at(parsed_key_for(document.id))
+    except Exception:
+        # Not worth failing a document listing over.
+        logger.warning("Could not check for the parsed ZIP of %s", document.id, exc_info=True)
+        return False
+    if received is None:
+        return False
+    if document.status != "failed":
+        return True
+    # After a failure, only a ZIP uploaded since then is waiting.
+    failed_at = document.updated_at
+    if failed_at.tzinfo is None:
+        failed_at = failed_at.replace(tzinfo=UTC)
+    return received > failed_at
+
+
 async def update_status(
     document_id: str,
     status: str,

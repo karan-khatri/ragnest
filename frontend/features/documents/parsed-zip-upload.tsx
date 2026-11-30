@@ -25,15 +25,13 @@ export function ParsedZipUpload({
   const inputRef = useRef<HTMLInputElement>(null)
   const upload = useUploadParsedZip()
   const [progress, setProgress] = useState<number | null>(null)
-  // The document's updated_at when its ZIP was sent. Until that changes the
-  // worker hasn't picked it up yet, so don't offer to send it again.
-  const [sentAt, setSentAt] = useState<string | null>(null)
 
   if (!canManage || document.parser !== "docling" || !ACCEPTING_STATUSES.has(document.status)) {
     return null
   }
 
-  if (sentAt === document.updated_at) {
+  // The server says the ZIP has arrived, so this holds after a refresh too.
+  if (document.parsed_upload_pending) {
     return <span className="text-xs text-muted-foreground">ZIP uploaded, waiting to process</span>
   }
 
@@ -46,13 +44,7 @@ export function ParsedZipUpload({
 
     setProgress(0)
     try {
-      await upload.mutateAsync({
-        documentId: document.id,
-        updatedAt: document.updated_at,
-        file,
-        onProgress: setProgress,
-      })
-      setSentAt(document.updated_at)
+      await upload.mutateAsync({ documentId: document.id, file, onProgress: setProgress })
       toast.success("Parsed ZIP uploaded - processing will start shortly")
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not upload the parsed ZIP")

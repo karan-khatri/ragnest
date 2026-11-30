@@ -1442,6 +1442,11 @@ export interface components {
             /** Chunk Count */
             chunk_count?: number | null;
             /**
+             * Parsed Upload Pending
+             * @default false
+             */
+            parsed_upload_pending: boolean;
+            /**
              * Created At
              * Format: date-time
              */

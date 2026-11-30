@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime
 from functools import lru_cache
 from typing import Any
 
@@ -102,6 +103,20 @@ class S3Storage:
             return response["Body"].read()  # type: ignore[no-any-return]
 
         return await asyncio.to_thread(_get)
+
+    async def object_modified_at(self, key: str) -> datetime | None:
+        """When the object was last written, or None if it isn't there."""
+
+        def _head() -> datetime | None:
+            try:
+                response = self._client.head_object(Bucket=self._bucket, Key=key)
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NoSuchBucket"):
+                    return None
+                raise
+            return response["LastModified"]  # type: ignore[no-any-return]
+
+        return await asyncio.to_thread(_head)
 
     async def delete_object(self, key: str) -> None:
         await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket, Key=key)

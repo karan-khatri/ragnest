@@ -24,6 +24,7 @@ const DOCUMENT = {
   parser: "docling",
   error_message: null,
   chunk_count: null,
+  parsed_upload_pending: false,
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
 }
@@ -55,31 +56,29 @@ describe("ParsedZipUpload", () => {
     expect(button()).not.toBeInTheDocument()
   })
 
-  it("uploads the chosen ZIP once, then waits for the document to change", async () => {
+  it("uploads the chosen ZIP to its document", async () => {
     const user = userEvent.setup()
-    const { rerender } = render(<ParsedZipUpload document={DOCUMENT} canManage />)
+    render(<ParsedZipUpload document={DOCUMENT} canManage />)
 
     await user.upload(fileInput(), zip())
 
-    await waitFor(() => expect(screen.getByText(/waiting to process/i)).toBeInTheDocument())
-    expect(uploadMutateAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        documentId: "doc-1",
-        updatedAt: DOCUMENT.updated_at,
-        file: expect.any(File),
-      }),
+    await waitFor(() =>
+      expect(uploadMutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ documentId: "doc-1", file: expect.any(File) }),
+      ),
     )
-    expect(button()).not.toBeInTheDocument()
-
-    // The worker picked it up and it failed: a retry must be offered again.
-    rerender(
-      <ParsedZipUpload
-        document={{ ...DOCUMENT, status: "failed", updated_at: "2026-01-01T00:01:00Z" }}
-        canManage
-      />,
-    )
-    expect(button()).toBeInTheDocument()
   })
+
+  // Nothing is remembered in the page: this is what a refresh shows.
+  it.each(["awaiting_parse", "failed"])(
+    "doesn't ask for the ZIP again while one is waiting to be processed (%s)",
+    (status) => {
+      render(<ParsedZipUpload document={{ ...DOCUMENT, status, parsed_upload_pending: true }} canManage />)
+
+      expect(screen.getByText(/waiting to process/i)).toBeInTheDocument()
+      expect(button()).not.toBeInTheDocument()
+    },
+  )
 
   it("rejects a file that isn't a ZIP", async () => {
     const user = userEvent.setup({ applyAccept: false })

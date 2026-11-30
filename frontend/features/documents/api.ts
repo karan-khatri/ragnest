@@ -17,16 +17,9 @@ export type Parser = components["schemas"]["PresignRequest"]["parser"]
 const ACTIVE_STATUSES = new Set(["pending", "awaiting_parse", "processing"])
 const POLL_INTERVAL_MS = 3000
 
-// Parsed ZIPs sent this session that the worker hasn't picked up yet:
-// document id -> its updated_at at the time. A retried document still reads
-// "failed", which on its own wouldn't keep the polling going.
-const awaitingPickup = new Map<string, string>()
-
 function isInFlight(doc: DocumentStatus): boolean {
-  const sentAt = awaitingPickup.get(doc.id)
-  if (sentAt === doc.updated_at) return true
-  if (sentAt !== undefined) awaitingPickup.delete(doc.id)
-  return ACTIVE_STATUSES.has(doc.status)
+  // A retried document still reads "failed" until the worker gets to its ZIP.
+  return doc.parsed_upload_pending || ACTIVE_STATUSES.has(doc.status)
 }
 
 /** Polls every 3s as long as at least one document in the query's data is
@@ -108,8 +101,6 @@ export function useUploadParsedZip() {
     }: {
       documentId: string
       file: File
-      /** The document's updated_at, when retrying one that already exists. */
-      updatedAt?: string
       onProgress?: (percent: number) => void
     }): Promise<void> => {
       const response = await api.POST("/api/v1/pdfs/{document_id}/parsed/presign", {
@@ -118,10 +109,9 @@ export function useUploadParsedZip() {
       const upload = unwrap(response, "Could not start upload")
       await uploadFileToS3(upload.upload_url, upload.upload_fields, file, onProgress)
     },
-    onSuccess: (_data, { documentId, updatedAt }) => {
-      if (updatedAt !== undefined) awaitingPickup.set(documentId, updatedAt)
-      void queryClient.invalidateQueries({ queryKey: ["documents"] })
-    },
+    // Returned, so the upload counts as finished only once the refreshed
+    // document says its ZIP is waiting.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["documents"] }),
   })
 }
 

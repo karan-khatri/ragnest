@@ -6,7 +6,7 @@ from app.api.deps import get_current_user
 from app.core.config import get_settings
 from app.core.exceptions import ServiceError
 from app.core.responses import success_response
-from app.db.models import User
+from app.db.models import Document, User
 from app.schemas.document import (
     ConversationPresignRequest,
     DocumentStatus,
@@ -22,12 +22,19 @@ from app.services.documents import (
     get_document_for_workspace_member,
     list_documents_for_workspace,
     parsed_key_for,
+    parsed_upload_pending,
 )
 from app.services.permissions import WORKSPACE_DOCUMENTS_DELETE, user_has_workspace_permission
 from app.services.storage import get_storage
 from app.services.workspaces import is_member
 
 router = APIRouter()
+
+
+async def _to_status(document: Document) -> DocumentStatus:
+    status = DocumentStatus.model_validate(document)
+    status.parsed_upload_pending = await parsed_upload_pending(document)
+    return status
 
 
 @router.post(
@@ -125,7 +132,7 @@ async def list_pdfs(
 
     documents = await list_documents_for_workspace(workspace_id)
     return success_response(
-        data=[DocumentStatus.model_validate(document) for document in documents],
+        data=[await _to_status(document) for document in documents],
         message="Documents retrieved",
     )
 
@@ -143,7 +150,7 @@ async def get_pdf_status(
         raise ServiceError("Document not found", status_code=404)
 
     return success_response(
-        data=DocumentStatus.model_validate(document), message="Document status retrieved"
+        data=await _to_status(document), message="Document status retrieved"
     )
 
 
@@ -221,6 +228,6 @@ async def list_conversation_pdfs(
         conversation.workspace_id, conversation_id=conversation.id
     )
     return success_response(
-        data=[DocumentStatus.model_validate(document) for document in documents],
+        data=[await _to_status(document) for document in documents],
         message="Documents retrieved",
     )

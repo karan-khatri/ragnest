@@ -41,5 +41,8 @@ class DocumentStatus(BaseModel):
     parser: str = "pymupdf"
     error_message: str | None = None
     chunk_count: int | None = None
+    # A parsed ZIP has arrived and is waiting for the worker. Worked out from
+    # storage when the document is read, not stored.
+    parsed_upload_pending: bool = False
     created_at: datetime
     updated_at: datetime
