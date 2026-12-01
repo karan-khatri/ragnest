@@ -468,6 +468,17 @@ async def _answer(
     llm_model: str | None,
 ) -> AsyncIterator[str | ChatResult | PipelineStage]:
     runtime = get_runtime_settings()
+    # The conversation's own model counts only while it is still an active,
+    # registered one; otherwise the platform default answers.
+    connection = None
+    if llm_provider and llm_model:
+        connection = await get_llm_connection(llm_provider, llm_model)
+    if connection is None:
+        if llm_provider or llm_model:
+            logger.warning(
+                "Model %s/%s isn't available - using the platform default", llm_provider, llm_model
+            )
+        llm_provider = llm_model = None
     timer.llm_provider = llm_provider or runtime.llm_provider
     timer.llm_model = llm_model or runtime.llm_model
 
@@ -598,9 +609,7 @@ async def _answer(
     resolved_provider = llm_provider or runtime.llm_provider
     resolved_model = llm_model or runtime.llm_model
 
-    base_url = api_key = None
-    if llm_provider or llm_model:
-        base_url, api_key = await get_llm_connection(resolved_provider, resolved_model)
+    base_url, api_key = connection or (None, None)
     answer_llm = get_llm_provider(llm_provider, llm_model, base_url=base_url, api_key=api_key)
 
     answer = ""

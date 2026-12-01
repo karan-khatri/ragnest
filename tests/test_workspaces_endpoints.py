@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -103,7 +103,7 @@ def test_deleting_a_workspace_cascades_to_its_conversations_and_documents() -> N
 
     assert response.status_code == 200
     assert fake_storage.delete_object.await_count == 2  # PDF + parsed key
-    fake_vector_store.delete_chunks_for_document.assert_awaited_once_with(upload["document_id"])
+    assert fake_vector_store.delete_chunks_for_document.await_args_list == [call(upload["document_id"])] * 2
 
     assert client.get(f"/api/v1/conversations/{conversation_id}", headers=owner_headers).status_code == 404
     assert client.get(f"/api/v1/pdfs/{upload['document_id']}", headers=owner_headers).status_code == 404

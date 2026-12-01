@@ -212,6 +212,25 @@ async def list_reindexable_documents() -> list[Document]:
         return list(result.scalars().all())
 
 
+async def purge_document_data(document: Document) -> None:
+    """Removes a document's files and search chunks. Safe to repeat."""
+    await get_storage().delete_object(document.s3_key)
+    # Docling documents also keep their uploaded parse output; a no-op for the rest.
+    await get_storage().delete_object(parsed_key_for(document.id))
+    await get_vector_store().delete_chunks_for_document(document.id)
+
+
+async def discard_if_deleted(document_id: str) -> bool:
+    """For indexing: whether the document has been deleted, after removing
+    anything stored for it since."""
+    document = await get_document(document_id)
+    if document is None or document.deleted_at is None:
+        return False
+    await purge_document_data(document)
+    logger.info("Discarded data stored for deleted document %s", document_id)
+    return True
+
+
 async def delete_document(document_id: str) -> None:
     """Purges the underlying S3 object and Weaviate vectors first, and only
     soft-deletes the Document row (recoverable at the DB level, e.g. for a
@@ -230,10 +249,7 @@ async def delete_document(document_id: str) -> None:
     if document is None or document.deleted_at is not None:
         return
 
-    await get_storage().delete_object(document.s3_key)
-    # Docling documents also keep their uploaded parse output; a no-op for the rest.
-    await get_storage().delete_object(parsed_key_for(document_id))
-    await get_vector_store().delete_chunks_for_document(document_id)
+    await purge_document_data(document)
 
     async with async_session_factory() as session:
         row = await session.get(Document, document_id)
@@ -241,6 +257,11 @@ async def delete_document(document_id: str) -> None:
             return
         row.deleted_at = datetime.now(UTC)
         await session.commit()
+
+    # Indexing may have stored chunks after the purge above and looked for the
+    # mark before it was set. It looks after storing (discard_if_deleted()), so
+    # removing them once more here covers every ordering of the two.
+    await get_vector_store().delete_chunks_for_document(document_id)
 
     logger.info(
         "Document deleted: id=%s filename=%r workspace_id=%s",

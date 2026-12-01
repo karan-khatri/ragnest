@@ -6,9 +6,10 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 
-from app.db.models import Conversation, Message
+from app.db.models import Conversation, Message, Workspace, WorkspaceMembership
 from app.db.session import async_session_factory
 from app.services.documents import delete_document, list_documents_for_workspace
+from app.services.workspaces import is_member
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,9 @@ async def create_conversation(user_id: str, workspace_id: str) -> Conversation:
 
 
 async def get_conversation_for_user(conversation_id: str, user_id: str) -> Conversation | None:
+    """The user's own conversation, and only while they belong to its workspace:
+    a conversation searches that workspace's documents, so leaving or being
+    removed has to end access to it."""
     async with async_session_factory() as session:
         conversation = await session.get(Conversation, conversation_id)
         if (
@@ -37,14 +41,27 @@ async def get_conversation_for_user(conversation_id: str, user_id: str) -> Conve
             or conversation.deleted_at is not None
         ):
             return None
-        return conversation
+    if not await is_member(conversation.workspace_id, user_id):
+        return None
+    return conversation
 
 
 async def list_conversations_for_user(user_id: str) -> list[Conversation]:
+    """Same rule as get_conversation_for_user(), for the whole list."""
     async with async_session_factory() as session:
         result = await session.execute(
             select(Conversation)
-            .where(Conversation.user_id == user_id, Conversation.deleted_at.is_(None))
+            .join(
+                WorkspaceMembership,
+                (WorkspaceMembership.workspace_id == Conversation.workspace_id)
+                & (WorkspaceMembership.user_id == Conversation.user_id),
+            )
+            .join(Workspace, Workspace.id == Conversation.workspace_id)
+            .where(
+                Conversation.user_id == user_id,
+                Conversation.deleted_at.is_(None),
+                Workspace.deleted_at.is_(None),
+            )
             .order_by(Conversation.updated_at.desc())
         )
         return list(result.scalars().all())

@@ -187,7 +187,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove a member from a workspace (requires workspace.members.manage, or self) */
+        /** Remove a member from a workspace (requires workspace.members.manage and a more senior rank than theirs, or self) */
         delete: operations["remove_workspace_member_api_v1_workspaces__workspace_id__members__target_user_id__delete"];
         options?: never;
         head?: never;
@@ -439,7 +439,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Activate/deactivate a user (requires platform.users.manage) */
+        /** Activate/deactivate a user (requires platform.users.manage and a more senior rank than theirs) */
         patch: operations["patch_user_api_v1_admin_users__user_id__patch"];
         trace?: never;
     };
@@ -1299,6 +1299,8 @@ export interface components {
             email: string;
             /** Roles */
             roles: string[];
+            /** Platform Rank */
+            platform_rank: number | null;
             /** Is Active */
             is_active: boolean;
             /**
@@ -2006,6 +2008,8 @@ export interface components {
             is_system: boolean;
             /** Permissions */
             permissions: string[];
+            /** Addable Permissions */
+            addable_permissions: string[];
         };
         /** SendMessageRequest */
         SendMessageRequest: {

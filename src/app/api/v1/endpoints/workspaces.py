@@ -179,7 +179,10 @@ async def add_workspace_member(
 @router.delete(
     "/workspaces/{workspace_id}/members/{target_user_id}",
     response_model=APIResponse[None],
-    summary="Remove a member from a workspace (requires workspace.members.manage, or self)",
+    summary=(
+        "Remove a member from a workspace (requires workspace.members.manage and a more senior "
+        "rank than theirs, or self)"
+    ),
 )
 async def remove_workspace_member(
     workspace_id: str, target_user_id: str, user: User = Depends(get_current_user)
@@ -191,7 +194,7 @@ async def remove_workspace_member(
     ):
         raise ServiceError("You don't have permission to manage members in this workspace", status_code=403)
 
-    await remove_member(workspace_id, target_user_id)
+    await remove_member(user.id, workspace_id, target_user_id)
     return success_response(data=None, message="Member removed")
 
 

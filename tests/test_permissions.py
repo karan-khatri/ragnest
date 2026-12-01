@@ -16,8 +16,10 @@ from app.services.permissions import (
     WORKSPACE_MANAGE,
     WORKSPACE_MEMBERS_MANAGE,
     bootstrap_grant_platform_role,
+    bootstrap_grant_workspace_role,
     create_role,
     delete_role,
+    get_addable_permissions_by_role,
     get_effective_platform_rank,
     get_effective_workspace_rank,
     get_platform_permissions,
@@ -34,8 +36,8 @@ from app.services.permissions import (
     set_role_permission,
     user_has_platform_permission,
 )
-from app.services.users import create_user
-from app.services.workspaces import add_member, create_workspace
+from app.services.users import create_user, get_user_by_id, update_user
+from app.services.workspaces import add_member, create_workspace, is_member, remove_member
 
 pytestmark = pytest.mark.usefixtures("test_db")
 
@@ -372,3 +374,103 @@ async def test_actor_cannot_grant_a_workspace_role_carrying_a_permission_they_do
         await grant_workspace_role(
             attacker.id, attacker_membership.id, attacker.id, workspace.id, "ws-stronger-role"
         )
+
+
+async def _platform_manager(admin_id: str, email: str, permissions: list[str]) -> str:
+    """A rank-10 platform user holding exactly these permissions."""
+    await create_role(admin_id, f"role-{email}", "platform", permissions, 10)
+    user = await create_user(email, "supersecret1")
+    await grant_platform_role(admin_id, user.id, f"role-{email}")
+    return user.id
+
+
+async def test_a_user_can_only_be_deactivated_by_someone_senior_to_them() -> None:
+    admin_id = await _make_admin("untouchable-admin@example.com")
+    helper = await _platform_manager(admin_id, "helper@example.com", [PLATFORM_USERS_MANAGE])
+    peer = await _platform_manager(admin_id, "peer@example.com", [PLATFORM_USERS_MANAGE])
+    plain = await create_user("plain@example.com", "supersecret1")
+
+    for target in (admin_id, peer, helper):
+        with pytest.raises(ServiceError, match="at or above your own rank"):
+            await update_user(helper, target, is_active=False)
+        assert (await get_user_by_id(target)).is_active
+
+    assert (await update_user(helper, plain.id, is_active=False)).is_active is False
+    assert (await update_user(admin_id, helper, is_active=False)).is_active is False
+
+
+async def test_a_role_manager_cannot_add_a_platform_permission_they_dont_hold() -> None:
+    admin_id = await _make_admin("permission-owner@example.com")
+    manager = await _platform_manager(
+        admin_id, "role-manager@example.com", [PLATFORM_ROLES_MANAGE, PLATFORM_USERS_MANAGE]
+    )
+    # The route that used to work: an empty role, granted to oneself, then filled.
+    empty = await create_role(manager, "empty", "platform", [], 50)
+    await grant_platform_role(manager, manager, "empty")
+
+    with pytest.raises(ServiceError, match="don't hold yourself"):
+        await set_role_permission(manager, empty.id, PLATFORM_RAG_SETTINGS_MANAGE, grant=True)
+    with pytest.raises(ServiceError, match="don't hold yourself"):
+        await create_role(manager, "loaded", "platform", [PLATFORM_RAG_SETTINGS_MANAGE], 60)
+    assert PLATFORM_RAG_SETTINGS_MANAGE not in await get_platform_permissions(manager)
+    assert "loaded" not in {role.name for role, _ in await list_all_roles()}
+
+    await set_role_permission(manager, empty.id, PLATFORM_USERS_MANAGE, grant=True)
+    # Taking a permission away never needs it.
+    await set_role_permission(admin_id, empty.id, PLATFORM_RAG_SETTINGS_MANAGE, grant=True)
+    await set_role_permission(manager, empty.id, PLATFORM_RAG_SETTINGS_MANAGE, grant=False)
+
+
+async def test_nobody_can_add_permissions_to_a_workspace_role_they_hold() -> None:
+    admin_id = await _make_admin("ws-definer@example.com")
+    manager = await _platform_manager(admin_id, "ws-self-server@example.com", [PLATFORM_ROLES_MANAGE])
+    owner = await create_user("ws-host@example.com", "supersecret1")
+    workspace = await create_workspace("Hosted", owner.id)
+    await add_member(workspace.id, "ws-self-server@example.com")
+    member_role = next(role for role, _ in await list_all_roles() if role.name == "workspace_member")
+
+    with pytest.raises(ServiceError, match="you hold yourself"):
+        await set_role_permission(manager, member_role.id, WORKSPACE_MANAGE, grant=True)
+    # Someone who doesn't hold the role still can.
+    await set_role_permission(admin_id, member_role.id, WORKSPACE_MANAGE, grant=True)
+
+
+async def test_addable_permissions_match_what_the_user_is_allowed_to_add() -> None:
+    admin_id = await _make_admin("addable-admin@example.com")
+    manager = await _platform_manager(admin_id, "addable-manager@example.com", [PLATFORM_ROLES_MANAGE])
+    junior = await create_role(admin_id, "addable-junior", "platform", [], 50)
+    workspace_role = await create_role(admin_id, "addable-ws", "workspace", [], 50)
+    roles = {role.name: role for role, _ in await list_all_roles()}
+
+    addable = await get_addable_permissions_by_role(manager)
+
+    assert addable[junior.id] == [PLATFORM_ROLES_MANAGE]
+    assert WORKSPACE_MANAGE in addable[workspace_role.id]
+    assert roles["platform_admin"].id not in addable  # senior to the manager
+    outsider = await create_user("addable-outsider@example.com", "supersecret1")
+    assert await get_addable_permissions_by_role(outsider.id) == {}
+
+
+async def test_removing_a_member_requires_outranking_them() -> None:
+    admin_id = await _make_admin("removal-admin@example.com")
+    owner = await create_user("removal-owner@example.com", "supersecret1")
+    workspace = await create_workspace("Removal", owner.id)
+    co_owner = await create_user("removal-co-owner@example.com", "supersecret1")
+    co_membership = await add_member(workspace.id, co_owner.email)
+    await bootstrap_grant_workspace_role(co_membership.id, co_owner.id, workspace.id, "workspace_owner")
+    await create_role(admin_id, "moderator", "workspace", [WORKSPACE_MEMBERS_MANAGE], 50)
+    moderator = await create_user("moderator@example.com", "supersecret1")
+    membership = await add_member(workspace.id, moderator.email)
+    await grant_workspace_role(owner.id, membership.id, moderator.id, workspace.id, "moderator")
+    plain = await create_user("removal-plain@example.com", "supersecret1")
+    await add_member(workspace.id, plain.email)
+
+    for actor, target in ((moderator.id, co_owner.id), (owner.id, co_owner.id)):
+        with pytest.raises(ServiceError, match="at or above your own rank"):
+            await remove_member(actor, workspace.id, target)
+        assert await is_member(workspace.id, target)
+
+    await remove_member(moderator.id, workspace.id, plain.id)
+    await remove_member(moderator.id, workspace.id, moderator.id)  # leaving is always allowed
+    assert not await is_member(workspace.id, plain.id)
+    assert not await is_member(workspace.id, moderator.id)

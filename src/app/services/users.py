@@ -8,6 +8,7 @@ from app.core.exceptions import ServiceError
 from app.core.security import DUMMY_PASSWORD_HASH, hash_password, verify_password
 from app.db.models import User
 from app.db.session import async_session_factory
+from app.services.permissions import require_outranks_user
 
 logger = logging.getLogger(__name__)
 
@@ -89,15 +90,16 @@ async def list_all_users() -> list[User]:
         return list(result.scalars().all())
 
 
-async def update_user(user_id: str, is_active: bool | None = None) -> User:
-    """Role changes go through services/permissions.py's
-    grant_platform_role()/revoke_platform_role() instead - roles are no
-    longer a column on User."""
+async def update_user(actor_id: str, user_id: str, is_active: bool | None = None) -> User:
+    """The actor must outrank the user. Role changes go through
+    services/permissions.py's grant_platform_role()/revoke_platform_role()
+    instead - roles are no longer a column on User."""
     async with async_session_factory() as session:
         user = await session.get(User, user_id)
         if user is None:
             logger.warning("Admin update failed: no user with id=%s", user_id)
             raise ServiceError("User not found", status_code=404)
+        await require_outranks_user(session, actor_id, user_id)
         if is_active is not None:
             user.is_active = is_active
         await session.commit()

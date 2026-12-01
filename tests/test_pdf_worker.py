@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,6 +10,13 @@ from app.workers.pdf_worker import PDFIngestionWorker
 
 PDF_HEADER = b"%PDF-1.4\n%%EOF"
 NOT_A_PDF = b"not a pdf at all"
+
+
+@pytest.fixture(autouse=True)
+def _documents_are_not_deleted() -> Iterator[None]:
+    """These tests use stand-in documents with no database behind them."""
+    with patch("app.workers.pdf_worker.discard_if_deleted", AsyncMock(return_value=False)):
+        yield
 
 
 def _fake_document(document_id: str) -> MagicMock:

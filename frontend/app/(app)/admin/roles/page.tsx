@@ -73,10 +73,15 @@ export default function RolesPage() {
         can only create, rename, re-rank, edit the permissions of, or delete a role whose rank is
         strictly greater (more junior) than yours{myRank !== null ? ` (your rank: ${myRank})` : ""}
         . A role at rank 0 becomes permanently frozen once assigned - nobody, including its own
-        holders, can ever change it again through this page.
+        holders, can ever change it again through this page. You can&apos;t add a platform
+        permission you don&apos;t hold, or add permissions to a workspace role you hold.
       </p>
 
-      <CreateRoleForm permissions={permissions ?? []} myRank={myRank} />
+      <CreateRoleForm
+        permissions={permissions ?? []}
+        myPermissions={currentUser?.permissions ?? []}
+        myRank={myRank}
+      />
 
       {rolesLoading || permissionsLoading ? (
         <div className="mt-6 flex flex-col gap-3">
@@ -185,12 +190,18 @@ function RoleCard({
       <div className="flex flex-wrap gap-2">
         {relevantPermissions.map((permission) => {
           const granted = role.permissions.includes(permission.key)
+          // Removing is limited by rank alone; adding is whatever the backend says.
+          const cannotAdd = !granted && !role.addable_permissions.includes(permission.key)
           return (
             <TogglePill
               key={permission.key}
               active={granted}
-              title={permission.description}
-              disabled={permissionMutationPending || tooSenior}
+              title={
+                cannotAdd && !tooSenior
+                  ? `${permission.description} (you can't add this to this role)`
+                  : permission.description
+              }
+              disabled={permissionMutationPending || tooSenior || cannotAdd}
               onClick={() => onTogglePermission(role.id, permission.key, granted)}
             >
               {permission.key}
@@ -204,9 +215,11 @@ function RoleCard({
 
 function CreateRoleForm({
   permissions,
+  myPermissions,
   myRank,
 }: {
   readonly permissions: { key: string; description: string }[]
+  readonly myPermissions: string[]
   readonly myRank: number | null
 }) {
   const [name, setName] = useState("")
@@ -292,11 +305,16 @@ function CreateRoleForm({
       <div className="mb-3 flex flex-wrap gap-2">
         {relevantPermissions.map((permission) => {
           const checked = selectedPermissions.has(permission.key)
+          // Nobody holds a new role yet, so only platform permissions are limited.
+          const cannotAdd = scope === "platform" && !myPermissions.includes(permission.key)
           return (
             <TogglePill
               key={permission.key}
               active={checked}
-              title={permission.description}
+              title={
+                cannotAdd ? `${permission.description} (you don't hold this yourself)` : permission.description
+              }
+              disabled={cannotAdd}
               onClick={() => togglePermission(permission.key)}
             >
               {permission.key}

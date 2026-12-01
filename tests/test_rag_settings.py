@@ -403,7 +403,15 @@ async def test_get_llm_connection_returns_the_registered_url_and_key(monkeypatch
     )
 
     assert await get_llm_connection("my-gateway", "some-model") == ("https://api.example.com/v1", "secret-value")
-    assert await get_llm_connection("my-gateway", "unregistered") == (None, None)
+    assert await get_llm_connection("my-gateway", "unregistered") is None
+
+
+async def test_get_llm_connection_ignores_a_deactivated_model() -> None:
+    provider = await create_model_provider(kind="llm", provider="ollama", model_name="retired")
+    assert await get_llm_connection("ollama", "retired") == (None, None)
+
+    await update_model_provider(provider.id, is_active=False)
+    assert await get_llm_connection("ollama", "retired") is None
 
 
 async def test_update_runtime_settings_rejects_a_provider_of_the_wrong_kind() -> None:

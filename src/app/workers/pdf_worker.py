@@ -10,7 +10,12 @@ from typing import Any
 from urllib.parse import unquote_plus
 
 from app.services import index_lock
-from app.services.documents import document_id_from_key, get_document, update_status
+from app.services.documents import (
+    discard_if_deleted,
+    document_id_from_key,
+    get_document,
+    update_status,
+)
 from app.services.infra import ensure_messaging_infrastructure
 from app.services.ingestion import ingest_document, ingest_parsed_document
 from app.services.llm_calls import log_in_background
@@ -107,6 +112,11 @@ class PDFIngestionWorker:
         key = unquote_plus(record["s3"]["object"]["key"])
         document_id = document_id_from_key(key)
 
+        # An upload through a link that outlived its document, or a message
+        # redelivered after the delete: remove it rather than index it.
+        if await discard_if_deleted(document_id):
+            return
+
         if key.startswith(PARSED_KEY_PREFIX):
             await self._process_parsed_record(key, document_id)
             return
@@ -153,7 +163,7 @@ class PDFIngestionWorker:
         storage = get_storage()
         try:
             document = await get_document(document_id)
-            if document is None or document.deleted_at is not None:
+            if document is None:
                 raise ValueError(f"No document record found for {document_id}")
             if document.parser != "docling":
                 raise ValueError("Parsed output was uploaded for a document that is not a Docling document")

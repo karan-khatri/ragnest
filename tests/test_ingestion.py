@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -11,6 +12,13 @@ from app.services.pdf_extraction import PageText
 from app.services.rag_settings import RuntimeRagConfig
 
 PDF_HEADER = b"%PDF-1.4\n%%EOF"
+
+
+@pytest.fixture(autouse=True)
+def _documents_are_not_deleted() -> Iterator[None]:
+    """These tests use stand-in documents with no database behind them."""
+    with patch("app.services.ingestion.discard_if_deleted", AsyncMock(return_value=False)):
+        yield
 
 
 def _fake_document(
