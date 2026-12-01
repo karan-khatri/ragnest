@@ -2,16 +2,32 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+import re
 from pathlib import Path
 
 from app.core.config import get_settings
 
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 _MAX_APP_LOG_BYTES = 10 * 1024 * 1024
-_MAX_RAG_LOG_BYTES = 25 * 1024 * 1024  # the RAG pipeline log is intentionally exhaustive
+_MAX_RAG_LOG_BYTES = 25 * 1024 * 1024  # the RAG pipeline log is exhaustive at DEBUG
 _BACKUP_COUNT = 5
 
 RAG_PIPELINE_LOGGER_NAME = "rag_pipeline"
+
+
+_URL_QUERY = re.compile(r"""(https?://[^\s?"']+)\?[^\s"']+""")
+
+
+class _HideUrlQueries(logging.Filter):
+    """HTTP libraries log each request's full URL, and a web search carries the
+    question in it."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        hidden = _URL_QUERY.sub(r"\1?...", message)
+        if hidden != message:
+            record.msg, record.args = hidden, None
+        return True
 
 
 def _reset_handlers(logger: logging.Logger) -> None:
@@ -30,12 +46,14 @@ def configure_logging(level: str, log_dir: str = "logs") -> None:
       `level`. Every HTTP request, auth attempt, and document/workspace/
       admin/conversation action - everything that isn't part of a RAG chat
       pipeline run.
-    - The "rag_pipeline" logger: `<log_dir>/rag_pipeline.log` only, always
-      DEBUG regardless of `level`, and does not propagate to the root logger
-      (so it never also floods the general app log). Every step of every chat
-      request - rewrite, vector + BM25 candidates, merge, rerank scores,
-      compression input/output, the final prompt and answer - in full, not
-      summarized.
+    - The "rag_pipeline" logger: `<log_dir>/rag_pipeline.log` only, at the
+      same `level`, and does not propagate to the root logger (so it never
+      also floods the general app log). Every step of every chat request.
+
+    Anything holding a user's words or a document's text - questions, search
+    queries, passages, prompts, answers, titles - is logged at DEBUG only, in
+    both places. At DEBUG the pipeline log has all of it in full; above that it
+    has ids, counts and timings.
     """
     log_path = Path(log_dir)
     log_path.mkdir(parents=True, exist_ok=True)
@@ -57,8 +75,12 @@ def configure_logging(level: str, log_dir: str = "logs") -> None:
     app_file_handler.setFormatter(formatter)
     root_logger.addHandler(app_file_handler)
 
+    if resolved_level > logging.DEBUG:
+        for handler in (console_handler, app_file_handler):
+            handler.addFilter(_HideUrlQueries())
+
     rag_logger = logging.getLogger(RAG_PIPELINE_LOGGER_NAME)
-    rag_logger.setLevel(logging.DEBUG)
+    rag_logger.setLevel(resolved_level)
     rag_logger.propagate = False
     _reset_handlers(rag_logger)
 

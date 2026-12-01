@@ -320,6 +320,8 @@ Admins change the LLM, embedding model and reranker at runtime in **AI Pipeline*
 
 **AI Pipeline → Monitoring** (needs `platform.rag_settings.manage`) shows, for the last 24 hours, 7 or 30 days: questions answered and failed, answer times and the time of each step, tokens by model, document indexing, and recent errors. It reads the app's own database, so there is nothing extra to run. Question and indexing times are recorded from the day this was deployed; embedding and reranker token counts are estimates.
 
+By default no question, answer or document text is stored with the model-call records or written to the logs. The logs still contain account emails and file names. To debug the pipeline, set `LLM_CALL_CAPTURE_TEXT=true` to store prompts and responses in the `llm_calls` table, and `LOG_LEVEL=DEBUG` to write them to `logs/rag_pipeline.log`. Both hold users' document text, and deleting a document doesn't remove it from them. An error message returned by a model provider is stored and logged at any setting, and could quote what was sent to it. With Docker Compose, add the variables to `backend.environment`.
+
 ## Database (Postgres + Alembic)
 
 The app uses Postgres (via `asyncpg`) with schema managed by Alembic migrations.

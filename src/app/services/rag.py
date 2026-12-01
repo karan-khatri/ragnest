@@ -242,11 +242,7 @@ async def _classify_and_rewrite(query: str, history: list[Message], runtime: Run
         {"role": "user", "content": f"Classify and rewrite this question for search: {query}"}
     )
 
-    logger.info(
-        "CLASSIFY+REWRITE request: original_query=%r history_turns_included=%d",
-        query,
-        len(recent_history),
-    )
+    logger.info("CLASSIFY+REWRITE request: history_turns_included=%d", len(recent_history))
     logger.debug("CLASSIFY+REWRITE messages sent to LLM: %r", messages)
 
     try:
@@ -263,13 +259,8 @@ async def _classify_and_rewrite(query: str, history: list[Message], runtime: Run
     result = _parse_classify_and_rewrite(raw, query)
     if not runtime.enable_query_rewrite:
         result = dataclasses.replace(result, query=query)
-    logger.info(
-        "CLASSIFY+REWRITE result: %r -> query=%r intent=%s entities=%s",
-        query,
-        result.query,
-        result.intent.value,
-        result.entities,
-    )
+    logger.info("CLASSIFY+REWRITE result: intent=%s", result.intent.value)
+    logger.debug("CLASSIFY+REWRITE queries: %r -> %r entities=%s", query, result.query, result.entities)
     return result
 
 
@@ -280,7 +271,8 @@ async def _compress_context(query: str, chunks: list[dict[str, object]], runtime
     compression fails, returns nothing usable, or runtime.enable_context_
     compression is False - the disabled and the failed paths share the same
     _join_raw_chunks() fallback."""
-    logger.info("CONTEXT COMPRESSION request: query=%r chunk_count=%d", query, len(chunks))
+    logger.info("CONTEXT COMPRESSION request: chunk_count=%d", len(chunks))
+    logger.debug("CONTEXT COMPRESSION query: %r", query)
 
     if not chunks:
         logger.info("CONTEXT COMPRESSION skipped: no chunks")
@@ -413,8 +405,9 @@ def _build_citations(chunks: list[dict[str, object]]) -> list[Citation]:
         )
         for chunk in chunks
     ]
-    logger.info(
-        "CITATIONS built: %s",
+    logger.info("CITATIONS built: %d", len(citations))
+    logger.debug(
+        "CITATIONS detail: %s",
         [{key: value for key, value in citation.__dict__.items() if key != "passage"} for citation in citations],
     )
     return citations
@@ -483,14 +476,14 @@ async def _answer(
     timer.llm_model = llm_model or runtime.llm_model
 
     logger.info(
-        "PIPELINE START workspace_id=%s conversation_id=%s query=%r history_length=%d",
+        "PIPELINE START workspace_id=%s conversation_id=%s history_length=%d",
         workspace_id,
         conversation_id,
-        query,
         len(history),
     )
     logger.debug(
-        "PIPELINE START history: %s",
+        "PIPELINE START query=%r history: %s",
+        query,
         [{"role": m.role, "content": m.content} for m in history],
     )
 
@@ -505,7 +498,7 @@ async def _answer(
     else:
         yield PipelineStage(stage="retrieve", label="Searching your documents…")
         with timer.step("search"):
-            logger.info("EMBEDDING request: text=%r", rewrite_result.query)
+            logger.debug("EMBEDDING request: text=%r", rewrite_result.query)
             query_vector = await (await get_embeddings()).embed_query(rewrite_result.query)
             logger.info("EMBEDDING result: dim=%d preview=%s", len(query_vector), query_vector[:5])
 
@@ -547,7 +540,8 @@ async def _answer(
                 )
         except WebSearchError as exc:
             logger.warning("WEB SEARCH failed (%s) - answering from the documents only", exc)
-        logger.info("WEB SEARCH: %d result(s) added for query=%r", len(web_results), rewrite_result.query)
+        logger.info("WEB SEARCH: %d result(s) added", len(web_results))
+        logger.debug("WEB SEARCH query: %r", rewrite_result.query)
 
     # Compression judges relevance against the user's actual question, not the
     # retrieval-only rewritten one. Only worth a stage of its own when it's
@@ -648,9 +642,10 @@ async def generate_conversation_title(query: str, answer: str) -> str:
         {"role": "system", "content": _TITLE_SYSTEM_PROMPT},
         {"role": "user", "content": f"User: {query}\nAssistant: {answer}"},
     ]
-    logger.info("TITLE GENERATION request: query=%r answer_length=%d", query, len(answer))
+    logger.info("TITLE GENERATION request: answer_length=%d", len(answer))
+    logger.debug("TITLE GENERATION query: %r", query)
     title = await _collect(get_llm_provider(), messages, get_runtime_settings())
     logger.debug("TITLE GENERATION raw LLM output: %r", title)
     result = _first_sentence(title)
-    logger.info("TITLE GENERATION result: %r", result)
+    logger.debug("TITLE GENERATION result: %r", result)
     return result

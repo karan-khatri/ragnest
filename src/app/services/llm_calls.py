@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Coroutine
 
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.core.logging import redact_secrets
 from app.db.models import LLMCall
 from app.db.session import async_session_factory
@@ -68,7 +69,12 @@ async def record_llm_call(
     fire-and-forget) so it's directly testable and directly awaitable by
     anything that wants durability - the fire-and-forget behavior lives one
     layer up, in _log_call_in_background() below, which is what the
-    LoggingLLMProvider/LoggingEmbeddingProvider wrappers actually call."""
+    LoggingLLMProvider/LoggingEmbeddingProvider wrappers actually call.
+
+    The prompt and response are stored only with LLM_CALL_CAPTURE_TEXT on (see
+    core/config.py). Checked here, the one place a row is written, so no caller
+    can store them by accident."""
+    capture = get_settings().llm_call_capture_text
     total_tokens = (
         (prompt_tokens or 0) + (completion_tokens or 0)
         if prompt_tokens is not None or completion_tokens is not None
@@ -78,8 +84,8 @@ async def record_llm_call(
         call_type=call_type,
         provider=provider,
         model=model,
-        prompt_text=redact_secrets(prompt_text),
-        response_text=redact_secrets(response_text) if response_text else None,
+        prompt_text=redact_secrets(prompt_text) if capture else None,
+        response_text=redact_secrets(response_text) if capture and response_text else None,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         total_tokens=total_tokens,

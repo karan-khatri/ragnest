@@ -302,7 +302,8 @@ async def send_message(
     conversation = await get_conversation_for_user(conversation_id, user.id)
     if conversation is None:
         raise ServiceError("Conversation not found", status_code=404)
-    logger.info("JSON Payload received for conversation %s: %s", conversation_id, payload)
+    logger.info("Message received for conversation %s (%d chars)", conversation_id, len(payload.content))
+    logger.debug("Message content for conversation %s: %r", conversation_id, payload.content)
     # Raises a 409 with an explanation if no pipeline is configured - before
     # the message is saved, rather than failing inside the background task.
     get_runtime_settings()

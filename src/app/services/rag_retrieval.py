@@ -194,7 +194,8 @@ async def _maybe_generate_query_variants(ctx: RetrievalContext, query_text: str)
         logger.warning("MULTI-QUERY generation returned no usable variants - using the original query only")
         return [query_text]
 
-    logger.info("MULTI-QUERY generated %d variant(s) for %r: %s", len(variants), query_text, variants)
+    logger.info("MULTI-QUERY generated %d variant(s)", len(variants))
+    logger.debug("MULTI-QUERY variants for %r: %s", query_text, variants)
     return [query_text, *variants[:count]]
 
 
@@ -338,9 +339,10 @@ async def _retrieve_summary(ctx: RetrievalContext) -> list[dict[str, object]]:
 async def _retrieve_comparison(ctx: RetrievalContext) -> list[dict[str, object]]:
     if len(ctx.entities) < 2:
         logger.info(
-            "COMPARISON retrieval: fewer than 2 entities classified (%s) - falling back to general",
-            ctx.entities,
+            "COMPARISON retrieval: fewer than 2 entities classified (%d) - falling back to general",
+            len(ctx.entities),
         )
+        logger.debug("COMPARISON entities: %s", ctx.entities)
         return await _retrieve_general(ctx)
 
     embeddings = await get_embeddings()

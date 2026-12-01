@@ -678,7 +678,8 @@ class IngestionRun(Base):
 
 class LLMCall(Base):
     """Append-only structured log of every LLM/embedding call the pipeline
-    makes - see services/llm_calls.py for how these get written (always
+    makes. prompt_text/response_text stay NULL unless LLM_CALL_CAPTURE_TEXT is
+    on - see services/llm_calls.py for how these get written (always
     fire-and-forget, never on the request's critical path)."""
 
     __tablename__ = "llm_calls"

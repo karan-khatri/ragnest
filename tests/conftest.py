@@ -22,11 +22,14 @@ os.environ.update(
     WEAVIATE_GRPC_PORT="1",
     WEAVIATE_COLLECTION_NAME="TestOnlyChunk",
     OLLAMA_BASE_URL="http://127.0.0.1:1",
+    # The default, whatever a developer's .env turns on.
+    LLM_CALL_CAPTURE_TEXT="false",
 )
 
 import app.db.models  # noqa: F401, E402 - registers User/Document with Base.metadata
 import app.services.llm_calls as llm_calls_module  # noqa: E402
 import app.services.reindex as reindex_module  # noqa: E402
+from app.core.config import get_settings  # noqa: E402
 from app.core.rate_limit import limiter  # noqa: E402
 from app.db.base import Base  # noqa: E402
 from app.services.permissions import seed_rbac_defaults  # noqa: E402
@@ -129,6 +132,12 @@ async def empty_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
         await asyncio.gather(*pending, return_exceptions=True)
 
     await engine.dispose()
+
+
+@pytest.fixture
+def capture_model_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stores prompts and responses in llm_calls, which is off by default."""
+    monkeypatch.setattr(get_settings(), "llm_call_capture_text", True)
 
 
 @pytest.fixture

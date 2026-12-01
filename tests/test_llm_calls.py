@@ -38,6 +38,7 @@ def test_price_for_is_none_when_tokens_are_unknown() -> None:
         del MODEL_PRICING[("grok", "grok-test-model")]
 
 
+@pytest.mark.usefixtures("capture_model_text")
 async def test_record_llm_call_persists_expected_fields(test_db: None) -> None:
     call = await record_llm_call(
         call_type="llm",
@@ -85,6 +86,7 @@ async def test_record_llm_call_persists_a_failure(test_db: None) -> None:
     assert call.total_tokens == 5
 
 
+@pytest.mark.usefixtures("capture_model_text")
 async def test_record_llm_call_redacts_secrets_in_prompt_and_error(test_db: None) -> None:
     """redact_secrets() itself is already covered by tests/test_logging.py -
     this just confirms record_llm_call() actually calls it on the way in,
@@ -109,6 +111,7 @@ async def test_record_llm_call_redacts_secrets_in_prompt_and_error(test_db: None
     assert "***REDACTED***" in call.prompt_text
 
 
+@pytest.mark.usefixtures("capture_model_text")
 async def test_list_llm_calls_respects_limit_and_ordering(test_db: None) -> None:
     for i in range(3):
         await record_llm_call(
@@ -164,3 +167,25 @@ async def test_list_llm_calls_filters_by_provider_model_and_call_type(test_db: N
     by_model = await list_llm_calls(model="mxbai-embed-large")
     assert len(by_model) == 1
     assert by_model[0].model == "mxbai-embed-large"
+
+
+async def test_prompts_and_responses_are_not_stored_by_default(test_db: None) -> None:
+    await record_llm_call(
+        call_type="llm",
+        provider="ollama",
+        model="llama3.2",
+        prompt_text="what is my bonus?",
+        response_text="Your bonus is 5000.",
+        prompt_tokens=12,
+        completion_tokens=3,
+        latency_ms=250,
+        success=False,
+        error_message="stream cut off",
+    )
+
+    [stored] = await list_llm_calls()
+
+    assert stored.prompt_text is None and stored.response_text is None
+    # Everything Monitoring needs is still there.
+    assert (stored.total_tokens, stored.latency_ms, stored.error_message) == (15, 250, "stream cut off")
+

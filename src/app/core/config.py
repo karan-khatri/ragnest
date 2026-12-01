@@ -22,8 +22,14 @@ class Settings(BaseSettings):
     # either way.
     app_debug: bool = False
     api_v1_prefix: str = "/api/v1"
+    # Questions, answers and document text are logged only at DEBUG.
     log_level: str = "INFO"
     log_dir: str = "logs"
+    # Whether the llm_calls table also keeps what was sent to a model and what
+    # came back. Off by default: that is users' document text, readable through
+    # GET /admin/llm-calls, and it is not removed when a document is deleted.
+    # Turn on only while debugging - see services/llm_calls.py.
+    llm_call_capture_text: bool = False
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/ragnest"
 
     aws_endpoint_url: str = "http://localhost:4566"

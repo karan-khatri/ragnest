@@ -168,6 +168,7 @@ async def test_logging_embedding_provider_passes_the_vector_through_unchanged(te
     assert vector == [0.1, 0.2, 0.3]
 
 
+@pytest.mark.usefixtures("capture_model_text")
 async def test_logging_embedding_provider_records_a_successful_call(test_db: None) -> None:
     inner = _FakeEmbeddingProvider(vector=[0.1, 0.2])
     provider = LoggingEmbeddingProvider(inner, "ollama", "mxbai-embed-large")

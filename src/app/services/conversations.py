@@ -153,7 +153,8 @@ async def update_title(conversation_id: str, title: str) -> None:
             return
         conversation.title = title
         await session.commit()
-    logger.info("Conversation title updated: id=%s title=%r", conversation_id, title)
+    logger.info("Conversation title updated: id=%s", conversation_id)
+    logger.debug("Conversation title: id=%s title=%r", conversation_id, title)
 
 
 async def delete_conversation(conversation_id: str) -> None:

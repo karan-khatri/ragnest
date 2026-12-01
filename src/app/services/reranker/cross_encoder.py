@@ -21,12 +21,8 @@ class CrossEncoderReranker(RerankerProvider):
     async def rerank(
         self, query: str, candidates: list[dict[str, object]]
     ) -> list[dict[str, object]]:
-        logger.info(
-            "RERANK request: query=%r candidate_count=%d model=%s",
-            query,
-            len(candidates),
-            self._model_name,
-        )
+        logger.info("RERANK request: candidate_count=%d model=%s", len(candidates), self._model_name)
+        logger.debug("RERANK query: %r", query)
         if not candidates:
             logger.info("RERANK skipped: no candidates")
             return []
