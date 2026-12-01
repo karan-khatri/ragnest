@@ -129,6 +129,16 @@ To install the built package and run it later, use the same `uvicorn` command ab
 pytest   # needs no running services; it cannot reach your database, files or search index
 ```
 
+### Continuous integration
+
+The **CI** workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs only when you start it, never on a push or pull request. On GitHub, open **Actions → CI → Run workflow**, choose the branch, and pick what to check: `all`, `backend` or `frontend`. Untick **Run the test suites** for the quicker checks only. With the GitHub CLI:
+
+```bash
+gh workflow run ci.yml --ref <branch> -f target=backend -f run_tests=false
+```
+
+The backend job runs `ruff`, the migration check, `mypy` (reported, but it doesn't fail the run) and `pytest`. The frontend job builds the app, type-checks it and runs `vitest`.
+
 ### VS Code testing
 
 This project is set up for pytest discovery in VS Code via `.vscode/settings.json`.

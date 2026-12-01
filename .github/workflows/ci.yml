@@ -1,0 +1,99 @@
+name: CI
+
+# Runs only when started by hand (Actions tab -> CI -> Run workflow). Nothing
+# here runs on a push or a pull request, so it costs nothing unless asked for.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to check
+        type: choice
+        options: [all, backend, frontend]
+        default: all
+      run_tests:
+        description: Run the test suites (the slowest part)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Starting the same check again on a branch cancels the run still in progress.
+concurrency:
+  group: ci-${{ github.ref }}-${{ inputs.target }}
+  cancel-in-progress: true
+
+jobs:
+  # No service containers: the tests run against SQLite and stand-ins, and are
+  # set up so they cannot reach real services (tests/conftest.py).
+  backend:
+    name: Backend
+    if: inputs.target != 'frontend'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12" # as in the Dockerfile
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        # The CPU build of torch first: the default Linux one brings gigabytes
+        # of GPU libraries that a runner can't use.
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
+
+      - name: Lint
+        run: python -m ruff check src tests scripts
+
+      - name: Check for unfilled migration stubs
+        run: python scripts/check_migrations.py
+
+      - name: Type check (reported, doesn't fail the run)
+        # There is a backlog of type errors; remove continue-on-error once
+        # it is cleared.
+        run: python -m mypy src/app
+        continue-on-error: true
+
+      - name: Tests
+        if: inputs.run_tests
+        run: python -m pytest -q
+
+  frontend:
+    name: Frontend
+    if: inputs.target != 'backend'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: frontend/package.json # names the pnpm version
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22" # as in frontend/Dockerfile
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Before the type check: the build generates the route types it reads.
+      - name: Build
+        run: pnpm build
+
+      - name: Type check
+        run: pnpm exec tsc --noEmit
+
+      - name: Tests
+        if: inputs.run_tests
+        run: pnpm test
