@@ -369,12 +369,12 @@ class WeaviateStore:
         self, workspace_id: str, conversation_id: str | None, query_text: str, top_k: int
     ) -> list[dict[str, object]]:
         logger.info(
-            "BM25 SEARCH request: workspace_id=%s conversation_id=%s top_k=%d query=%r",
+            "BM25 SEARCH request: workspace_id=%s conversation_id=%s top_k=%d",
             workspace_id,
             conversation_id,
             top_k,
-            query_text,
         )
+        logger.debug("BM25 SEARCH query: %r", query_text)
 
         def _search() -> list[dict[str, object]]:
             collection = self._collection()

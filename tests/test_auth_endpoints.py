@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.core.security import DUMMY_PASSWORD_HASH
 from app.main import app
+from app.services.permissions import bootstrap_grant_platform_role
 from app.services.users import authenticate_user, create_user, update_user
 
 pytestmark = pytest.mark.usefixtures("test_db")
@@ -76,7 +77,9 @@ async def test_login_deactivated_user_returns_401() -> None:
     client = TestClient(app)
     email = "dana@example.com"
     user = await create_user(email, "supersecret1")
-    await update_user(user.id, is_active=False)
+    admin = await create_user("dana-admin@example.com", "supersecret1")
+    await bootstrap_grant_platform_role(admin.id, "platform_admin")
+    await update_user(admin.id, user.id, is_active=False)
 
     response = client.post(
         "/api/v1/auth/login", data={"username": email, "password": "supersecret1"}

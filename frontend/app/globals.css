@@ -58,6 +58,21 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* Chart colours, checked for colour-vision safety against the card surface of
+   each theme. Light --viz-2 and --viz-3 are under 3:1, so every chart also has
+   a table view. */
+:root {
+  --viz-1: #257de0;
+  --viz-2: #f47230;
+  --viz-3: #00b894;
+  --viz-critical: #dc3c3d;
+}
+.dark {
+  --viz-1: #338ced;
+  --viz-2: #e76624;
+  --viz-3: #00a888;
+}
+
 :root {
   color-scheme: light;
   /* Cool paper and blue-black ink; one deep teal for actions; marker yellow

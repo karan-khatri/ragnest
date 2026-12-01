@@ -161,6 +161,7 @@ async def test_logging_llm_provider_passes_chunks_through_unchanged(test_db: Non
     assert chunks == ["Hello", " there"]
 
 
+@pytest.mark.usefixtures("capture_model_text")
 async def test_logging_llm_provider_records_a_successful_call(test_db: None) -> None:
     inner = _FakeProvider(["answer"], usage=TokenUsage(prompt_tokens=5, completion_tokens=1))
     provider = LoggingLLMProvider(inner, "ollama", "llama3.2")
@@ -183,6 +184,7 @@ async def test_logging_llm_provider_records_a_successful_call(test_db: None) -> 
     assert calls[0].success is True
 
 
+@pytest.mark.usefixtures("capture_model_text")
 async def test_logging_llm_provider_records_a_failed_call_and_still_raises(test_db: None) -> None:
     inner = _FakeProvider(["partial"], error=RuntimeError("upstream exploded"))
     provider = LoggingLLMProvider(inner, "ollama", "llama3.2")

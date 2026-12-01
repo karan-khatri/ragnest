@@ -132,6 +132,7 @@ async def test_ingest_parsed_document_embeds_section_prefixed_text_and_stores() 
         patch("app.services.ingestion.get_vector_store", return_value=store),
         patch("app.services.ingestion.update_status", AsyncMock()) as update_status,
         patch("app.services.ingestion.get_runtime_settings", return_value=runtime),
+        patch("app.services.ingestion.discard_if_deleted", AsyncMock(return_value=False)),
     ):
         await ingest_parsed_document(document, _pdf_with_outline(), buffer.getvalue())
 

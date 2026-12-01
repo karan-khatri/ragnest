@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -146,7 +146,8 @@ def test_uploader_can_delete_their_own_document() -> None:
     # The PDF itself, plus the parsed-JSON key (a no-op for non-Docling docs).
     deleted_keys = [call.args[0] for call in fake_storage.delete_object.await_args_list]
     assert len(deleted_keys) == 2 and deleted_keys[1].startswith("parsed/")
-    fake_vector_store.delete_chunks_for_document.assert_awaited_once_with(document_id)
+    # Chunks are removed before the document is marked deleted, and again after.
+    assert fake_vector_store.delete_chunks_for_document.await_args_list == [call(document_id)] * 2
 
     listing = client.get(
         "/api/v1/pdfs", params={"workspace_id": workspace_id}, headers=headers

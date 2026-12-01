@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from app.core.exceptions import ServiceError
 from app.db.models import Role, User, Workspace, WorkspaceMembership, WorkspaceMembershipRole
 from app.db.session import async_session_factory
+from app.services.permissions import require_outranks_member
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +160,8 @@ async def add_member(workspace_id: str, email: str) -> WorkspaceMembership:
     return membership
 
 
-async def remove_member(workspace_id: str, user_id: str) -> None:
+async def remove_member(actor_id: str, workspace_id: str, user_id: str) -> None:
+    """Removing someone else requires outranking them; leaving doesn't."""
     async with async_session_factory() as session:
         result = await session.execute(
             select(WorkspaceMembership).where(
@@ -173,6 +175,8 @@ async def remove_member(workspace_id: str, user_id: str) -> None:
                 "Remove member no-op: user_id=%s not a member of workspace_id=%s", user_id, workspace_id
             )
             return
+        if actor_id != user_id:
+            await require_outranks_member(session, actor_id, user_id, workspace_id)
 
         # Block removing the last member holding this workspace's most
         # senior currently-held rank - otherwise nobody would be left able

@@ -41,7 +41,7 @@ from app.services.rag import (
     generate_conversation_title,
     stream_chat_response,
 )
-from app.services.rag_settings import get_runtime_settings, list_model_providers
+from app.services.rag_settings import get_llm_connection, get_runtime_settings, list_model_providers
 from app.services.workspaces import is_member
 
 logger = logging.getLogger(__name__)
@@ -119,14 +119,21 @@ async def patch_conversation(
     if conversation is None:
         raise ServiceError("Conversation not found", status_code=404)
 
+    changes_model = bool({"llm_provider", "llm_model"} & payload.model_fields_set)
+    provider, model = payload.llm_provider, payload.llm_model
+    # Both null goes back to the platform default. Anything else must name an
+    # active registered model - checked before the title is touched.
+    if changes_model and (provider is not None or model is not None):
+        if provider is None or model is None or await get_llm_connection(provider, model) is None:
+            raise ServiceError("That model isn't available. Choose one from the model list.", status_code=400)
+
     changed = False
     if payload.title is not None:
         await update_title(conversation_id, payload.title)
         changed = True
 
-    fields_set = payload.model_fields_set
-    if "llm_provider" in fields_set or "llm_model" in fields_set:
-        await update_conversation_model(conversation_id, payload.llm_provider, payload.llm_model)
+    if changes_model:
+        await update_conversation_model(conversation_id, provider, model)
         changed = True
 
     if changed:
@@ -295,7 +302,8 @@ async def send_message(
     conversation = await get_conversation_for_user(conversation_id, user.id)
     if conversation is None:
         raise ServiceError("Conversation not found", status_code=404)
-    logger.info("JSON Payload received for conversation %s: %s", conversation_id, payload)
+    logger.info("Message received for conversation %s (%d chars)", conversation_id, len(payload.content))
+    logger.debug("Message content for conversation %s: %r", conversation_id, payload.content)
     # Raises a 409 with an explanation if no pipeline is configured - before
     # the message is saved, rather than failing inside the background task.
     get_runtime_settings()

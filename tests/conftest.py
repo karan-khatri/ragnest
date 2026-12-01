@@ -22,11 +22,14 @@ os.environ.update(
     WEAVIATE_GRPC_PORT="1",
     WEAVIATE_COLLECTION_NAME="TestOnlyChunk",
     OLLAMA_BASE_URL="http://127.0.0.1:1",
+    # The default, whatever a developer's .env turns on.
+    LLM_CALL_CAPTURE_TEXT="false",
 )
 
 import app.db.models  # noqa: F401, E402 - registers User/Document with Base.metadata
 import app.services.llm_calls as llm_calls_module  # noqa: E402
 import app.services.reindex as reindex_module  # noqa: E402
+from app.core.config import get_settings  # noqa: E402
 from app.core.rate_limit import limiter  # noqa: E402
 from app.db.base import Base  # noqa: E402
 from app.services.permissions import seed_rbac_defaults  # noqa: E402
@@ -76,6 +79,16 @@ async def _configure_test_pipeline() -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+async def _finish_background_writes() -> AsyncIterator[None]:
+    """Monitoring writes are fire-and-forget; let each test's own finish on its
+    own event loop. Without a test database they fail, which is logged only."""
+    yield
+    pending = [task for task in llm_calls_module._background_tasks if not task.done()]
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
 @pytest.fixture
 async def empty_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     """A fresh install: RBAC seeded, no model providers, no pipeline."""
@@ -94,6 +107,7 @@ async def empty_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
     monkeypatch.setattr("app.services.permissions.async_session_factory", session_factory)
     monkeypatch.setattr("app.services.refresh_tokens.async_session_factory", session_factory)
     monkeypatch.setattr("app.services.llm_calls.async_session_factory", session_factory)
+    monkeypatch.setattr("app.services.monitoring.async_session_factory", session_factory)
 
     # create_workspace()/add_member() look up seeded role ids immediately -
     # the real app does this once via _bootstrap_infra(), tests need it too.
@@ -118,6 +132,12 @@ async def empty_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
         await asyncio.gather(*pending, return_exceptions=True)
 
     await engine.dispose()
+
+
+@pytest.fixture
+def capture_model_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stores prompts and responses in llm_calls, which is off by default."""
+    monkeypatch.setattr(get_settings(), "llm_call_capture_text", True)
 
 
 @pytest.fixture

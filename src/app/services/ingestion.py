@@ -8,7 +8,7 @@ from app.db.models import Document
 from app.services.chunking import get_chunker
 from app.services.chunking.base import Chunk
 from app.services.chunking.structured import build_structured_chunks
-from app.services.documents import update_status
+from app.services.documents import discard_if_deleted, update_status
 from app.services.embeddings import EmbeddingError, EmbeddingProvider, get_embeddings
 from app.services.parsing.docling_elements import build_elements, load_docling_parts, read_outline
 from app.services.pdf_extraction import extract_pages, page_labels
@@ -176,8 +176,15 @@ async def _embed_and_store(document: Document, chunks: list[Chunk]) -> None:
     embedded = await embed_chunks(document.id, chunks)
     # Replace, never add to, what is already stored: the same upload event can
     # arrive twice. Done only once the new vectors exist.
-    await get_vector_store().delete_chunks_for_document(document.id)
-    await store_chunks(document, embedded)
+    try:
+        await get_vector_store().delete_chunks_for_document(document.id)
+        await store_chunks(document, embedded)
+    finally:
+        # The document can be deleted while it is being indexed. Looked for
+        # after storing (even a partly failed store), never only before.
+        deleted = await discard_if_deleted(document.id)
+    if deleted:
+        return
     await mark_indexed(document.id, len(embedded))
     logger.info(
         "Completed processing document %s (%d/%d chunks embedded)",

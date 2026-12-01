@@ -449,10 +449,11 @@ async def update_model_provider(provider_id: str, **changes: object) -> ModelPro
     return row
 
 
-async def get_llm_connection(provider: str, model: str) -> tuple[str | None, str | None]:
-    """(base_url, api_key) of the registered LLM matching a conversation's
-    model override, which is stored as provider/model names rather than a row
-    id. (None, None) if nothing matches."""
+async def get_llm_connection(provider: str, model: str) -> tuple[str | None, str | None] | None:
+    """(base_url, api_key) of the active registered LLM matching a
+    conversation's model override, which is stored as provider/model names
+    rather than a row id. None if there is no such model - it may not be used:
+    only what an admin registered, and left active, can be chosen."""
     async with async_session_factory() as session:
         row = (
             await session.execute(
@@ -461,13 +462,14 @@ async def get_llm_connection(provider: str, model: str) -> tuple[str | None, str
                     ModelProvider.kind == "llm",
                     ModelProvider.provider == provider,
                     ModelProvider.model_name == model,
+                    ModelProvider.is_active.is_(True),
                 )
-                .order_by(ModelProvider.is_active.desc(), ModelProvider.created_at.desc())
+                .order_by(ModelProvider.created_at.desc())
                 .limit(1)
             )
         ).scalars().first()
     if row is None:
-        return None, None
+        return None
     return row.base_url, resolve_secret(row.secret_env_var)
 
 

@@ -25,7 +25,7 @@ import {
   useDeleteWorkspace,
 } from "@/features/workspaces/api"
 import { useWorkspaceStore } from "@/features/workspaces/store"
-import { getMostSeniorRank } from "@/lib/utils"
+import { getMostSeniorRank, outranks } from "@/lib/utils"
 
 export default function WorkspaceSettingsPage() {
   const router = useRouter()
@@ -241,6 +241,7 @@ function MemberRow({
 }) {
   const rankByName = new Map(workspaceRoles.map((r) => [r.name, r.rank]))
   const mostSeniorRank = getMostSeniorRank(member.roles, rankByName)
+  const canRemove = outranks(myWorkspaceRank, member.workspace_rank)
 
   return (
     <li className="flex items-center justify-between rounded-lg px-2 py-2 text-sm">
@@ -267,7 +268,10 @@ function MemberRow({
           <Button
             variant="outline"
             size="sm"
-            disabled={removeMutationPending || isSelf}
+            disabled={removeMutationPending || isSelf || !canRemove}
+            title={
+              !isSelf && !canRemove ? "You can't remove a member at or above your own rank" : undefined
+            }
             onClick={() => onRemove(member.user_id)}
             className="text-destructive hover:bg-destructive/10"
           >

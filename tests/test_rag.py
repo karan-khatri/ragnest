@@ -451,3 +451,31 @@ def test_citation_records_its_document_and_passage_for_the_reader() -> None:
 
     [bare] = _build_citations([{"filename": "a.pdf", "page": 1, "section": None, "score": 0.1}])
     assert {"document_id", "passage"}.isdisjoint(citation_to_dict(bare))
+
+
+async def test_a_conversation_model_that_is_no_longer_available_falls_back_to_the_default() -> None:
+    async def fake_stream(messages: list[dict[str, str]], **_kwargs: object) -> AsyncIterator[str]:
+        if messages[0]["content"] == _CLASSIFY_AND_REWRITE_SYSTEM_PROMPT:
+            yield _classify_reply("translation", "translate hello")
+            return
+        yield "Bonjour"
+
+    fake_llm = MagicMock()
+    fake_llm.stream_generate = fake_stream
+
+    with (
+        patch("app.services.rag.get_llm_connection", AsyncMock(return_value=None)),
+        patch("app.services.rag.get_llm_provider", return_value=fake_llm) as factory,
+        patch("app.services.rag.get_runtime_settings", return_value=_fake_runtime()),
+        patch("app.services.rag.get_web_search", return_value=None),
+    ):
+        results = [
+            item
+            async for item in stream_chat_response(
+                "workspace-1", "conversation-1", "translate hello", [], "grok", "retired-model"
+            )
+        ]
+
+    assert (results[-1].llm_provider, results[-1].llm_model) == ("ollama", "llama3.2")
+    factory.assert_called_with(None, None, base_url=None, api_key=None)
+

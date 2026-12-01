@@ -31,6 +31,13 @@ export function deriveConversationTitle(title: string | null, firstMessage?: str
   return "New conversation"
 }
 
+/** The backend's rank rule: only a strictly more senior (lower) rank may
+ * manage someone. A null rank holds no role at all - it can manage nobody, and
+ * anyone with a role can manage it. */
+export function outranks(myRank: number | null, theirRank: number | null): boolean {
+  return myRank !== null && (theirRank === null || myRank < theirRank)
+}
+
 /** The lowest (most senior) rank among a set of held role names, or
  * undefined if none of them match a known role - used to highlight which of
  * a user's/member's badges represents their most senior standing. */

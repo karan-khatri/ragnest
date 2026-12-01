@@ -4,13 +4,22 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
+from collections.abc import Awaitable
 from typing import Any
 from urllib.parse import unquote_plus
 
 from app.services import index_lock
-from app.services.documents import document_id_from_key, get_document, update_status
+from app.services.documents import (
+    discard_if_deleted,
+    document_id_from_key,
+    get_document,
+    update_status,
+)
 from app.services.infra import ensure_messaging_infrastructure
 from app.services.ingestion import ingest_document, ingest_parsed_document
+from app.services.llm_calls import log_in_background
+from app.services.monitoring import record_ingestion
 from app.services.pdf_extraction import is_valid_pdf
 from app.services.sqs import get_queue
 from app.services.storage import get_storage
@@ -21,6 +30,21 @@ logger = logging.getLogger(__name__)
 # (see api/v1/endpoints/pdfs.py) and arrives through the same S3 -> SQS path as
 # the PDF itself; the key prefix says which of the two it is.
 PARSED_KEY_PREFIX = "parsed/"
+
+
+async def _recorded(document_id: str, indexing: Awaitable[None]) -> None:
+    """Runs an indexing attempt, noting how long it took and whether it worked."""
+    start = time.perf_counter()
+    error: str | None = "Indexing was interrupted before it finished"
+    try:
+        await indexing
+        error = None
+    except Exception as exc:
+        error = str(exc)
+        raise
+    finally:
+        duration_ms = int((time.perf_counter() - start) * 1000)
+        log_in_background(record_ingestion(document_id, duration_ms, error), "indexing run")
 
 
 class PDFIngestionWorker:
@@ -88,6 +112,11 @@ class PDFIngestionWorker:
         key = unquote_plus(record["s3"]["object"]["key"])
         document_id = document_id_from_key(key)
 
+        # An upload through a link that outlived its document, or a message
+        # redelivered after the delete: remove it rather than index it.
+        if await discard_if_deleted(document_id):
+            return
+
         if key.startswith(PARSED_KEY_PREFIX):
             await self._process_parsed_record(key, document_id)
             return
@@ -125,7 +154,7 @@ class PDFIngestionWorker:
                     logger.info("Document %s is waiting for its Docling JSON", document_id)
                 return
             await update_status(document_id, "processing")
-            await ingest_document(document, pdf_bytes)
+            await _recorded(document_id, ingest_document(document, pdf_bytes))
         except Exception as exc:
             logger.exception("Failed to process document %s", document_id)
             await update_status(document_id, "failed", error_message=str(exc))
@@ -134,7 +163,7 @@ class PDFIngestionWorker:
         storage = get_storage()
         try:
             document = await get_document(document_id)
-            if document is None or document.deleted_at is not None:
+            if document is None:
                 raise ValueError(f"No document record found for {document_id}")
             if document.parser != "docling":
                 raise ValueError("Parsed output was uploaded for a document that is not a Docling document")
@@ -144,7 +173,7 @@ class PDFIngestionWorker:
             await update_status(document_id, "processing")
             parsed_bytes = await storage.get_object_bytes(key)
             pdf_bytes = await storage.get_object_bytes(document.s3_key)
-            await ingest_parsed_document(document, pdf_bytes, parsed_bytes)
+            await _recorded(document_id, ingest_parsed_document(document, pdf_bytes, parsed_bytes))
         except Exception as exc:
             logger.exception("Failed to process parsed output for document %s", document_id)
             await update_status(document_id, "failed", error_message=str(exc))

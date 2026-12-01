@@ -640,13 +640,52 @@ class RoleChangeAudit(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
+class QuestionRun(Base):
+    """How one chat question was answered: what each step took and whether it
+    worked - see services/monitoring.py. Holds no question or answer text, and
+    plain ids rather than foreign keys, so measurements outlive a deleted chat."""
+
+    __tablename__ = "question_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    conversation_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    workspace_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    intent: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    llm_provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    llm_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    total_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    first_token_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    steps: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)  # step name -> ms
+    retrieved: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cited: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    success: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
+class IngestionRun(Base):
+    """One attempt at indexing an uploaded document - see services/monitoring.py."""
+
+    __tablename__ = "ingestion_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    document_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    success: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
 class LLMCall(Base):
     """Append-only structured log of every LLM/embedding call the pipeline
-    makes - see services/llm_calls.py for how these get written (always
+    makes. prompt_text/response_text stay NULL unless LLM_CALL_CAPTURE_TEXT is
+    on - see services/llm_calls.py for how these get written (always
     fire-and-forget, never on the request's critical path)."""
 
     __tablename__ = "llm_calls"
-    __table_args__ = (CheckConstraint("call_type IN ('llm', 'embedding')", name="ck_llm_call_type"),)
+    __table_args__ = (
+        CheckConstraint("call_type IN ('llm', 'embedding', 'rerank')", name="ck_llm_call_type"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     call_type: Mapped[str] = mapped_column(String(10), nullable=False, index=True)

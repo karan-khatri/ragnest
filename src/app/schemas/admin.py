@@ -11,6 +11,9 @@ class AdminUserResponse(BaseModel):
     id: str
     email: str
     roles: list[str]
+    # Most senior rank among their platform roles, null if they hold none. An
+    # account can only be changed by someone with a strictly lower number.
+    platform_rank: int | None
     is_active: bool
     created_at: datetime
 
@@ -178,6 +181,8 @@ class RoleResponse(BaseModel):
     rank: int
     is_system: bool
     permissions: list[str]
+    # The permissions the requesting user may add to this role; empty if none.
+    addable_permissions: list[str]
 
 
 class CreateRoleRequest(BaseModel):

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app.api.v1.endpoints.chat import _run_pipeline
 from app.main import app
 from app.services.rag import ChatResult, Citation, PipelineStage
+from app.services.rag_settings import create_model_provider, update_model_provider
 
 pytestmark = pytest.mark.usefixtures("test_db")
 
@@ -222,6 +223,8 @@ def test_send_message_streams_citations_event_and_persists_them() -> None:
             "page_label": None,
             "document_id": None,
             "passage": None,
+            "ref": None,
+            "cited": None,
         }
     ]
     assert assistant_message["llm_provider"] == "ollama"
@@ -411,6 +414,7 @@ def test_send_message_streams_a_timeout_specific_error_message() -> None:
 
 
 def test_owner_can_change_a_conversations_model() -> None:
+    asyncio.run(create_model_provider(kind="llm", provider="grok", model_name="grok-4"))
     client = TestClient(app)
     token = _register_and_login(client, "model-switcher@example.com")
     headers = {"Authorization": f"Bearer {token}"}
@@ -449,6 +453,70 @@ def test_owner_can_change_a_conversations_model() -> None:
     assert clear_response.json()["data"]["llm_model"] is None
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"llm_provider": "grok", "llm_model": "unregistered-model"},
+        {"llm_provider": "ollama", "llm_model": "retired"},
+        {"llm_provider": "ollama"},
+        {"llm_model": "llama3.2"},
+    ],
+)
+def test_a_conversation_only_accepts_an_active_registered_model(change: dict[str, str]) -> None:
+    retired = asyncio.run(create_model_provider(kind="llm", provider="ollama", model_name="retired"))
+    asyncio.run(update_model_provider(retired.id, is_active=False))
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {_register_and_login(client, 'picker@example.com')}"}
+    workspace_id = _personal_workspace_id(client, headers)
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=headers
+    ).json()["data"]["id"]
+
+    response = client.patch(
+        f"/api/v1/conversations/{conversation_id}", json={**change, "title": "Changed"}, headers=headers
+    )
+
+    assert response.status_code == 400
+    saved = client.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()["data"]
+    assert (saved["llm_provider"], saved["llm_model"], saved["title"]) == (None, None, None)
+
+
+def test_removal_from_a_workspace_ends_access_to_its_conversations() -> None:
+    client = TestClient(app)
+    owner = {"Authorization": f"Bearer {_register_and_login(client, 'ws-keeper@example.com')}"}
+    member = {"Authorization": f"Bearer {_register_and_login(client, 'ws-leaver@example.com')}"}
+    workspace_id = client.post("/api/v1/workspaces", json={"name": "Shared"}, headers=owner).json()["data"]["id"]
+    member_id = client.post(
+        f"/api/v1/workspaces/{workspace_id}/members", json={"email": "ws-leaver@example.com"}, headers=owner
+    ).json()["data"]["user_id"]
+    conversation_id = client.post(
+        "/api/v1/conversations", json={"workspace_id": workspace_id}, headers=member
+    ).json()["data"]["id"]
+    url = f"/api/v1/conversations/{conversation_id}"
+
+    def _listed() -> list[str]:
+        return [c["id"] for c in client.get("/api/v1/conversations", headers=member).json()["data"]]
+
+    assert _listed() == [conversation_id]
+    removal = client.delete(f"/api/v1/workspaces/{workspace_id}/members/{member_id}", headers=owner)
+    assert removal.status_code == 200
+
+    assert _listed() == []
+    assert client.get(url, headers=member).status_code == 404
+    assert client.patch(url, json={"title": "Mine"}, headers=member).status_code == 404
+    assert client.get(f"{url}/pdfs", headers=member).status_code == 404
+    assert client.post(f"{url}/pdfs/presign", json={"file_names": ["x.pdf"]}, headers=member).status_code == 404
+    with patch("app.api.v1.endpoints.chat.stream_chat_response") as pipeline:
+        assert client.post(f"{url}/messages", json={"content": "Hello?"}, headers=member).status_code == 404
+    pipeline.assert_not_called()
+
+    # Being added back restores it: nothing was deleted.
+    client.post(
+        f"/api/v1/workspaces/{workspace_id}/members", json={"email": "ws-leaver@example.com"}, headers=owner
+    )
+    assert _listed() == [conversation_id]
+
+
 async def test_get_llm_models_reflects_the_seeded_model_provider_registry() -> None:
     """Regression test: /llm-models used to read from a hardcoded
     AVAILABLE_LLM_MODELS list in core/config.py, completely disconnected
@@ -474,8 +542,6 @@ async def test_get_llm_models_reflects_the_seeded_model_provider_registry() -> N
 
 
 async def test_get_llm_models_includes_a_newly_created_provider_and_excludes_a_deactivated_one() -> None:
-    from app.services.rag_settings import create_model_provider, update_model_provider
-
     client = TestClient(app)
     token = _register_and_login(client, "model-lister-2@example.com")
     headers = {"Authorization": f"Bearer {token}"}

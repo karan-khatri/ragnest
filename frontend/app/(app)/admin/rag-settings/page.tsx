@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useModelProviders, useRagSettings, useUpdateRagSettings } from "@/features/admin/api"
+import { MonitoringTab } from "@/features/admin/monitoring/monitoring-tab"
 import { GeneralTab } from "@/features/admin/rag-settings/general-tab"
 import { IndexingTab } from "@/features/admin/rag-settings/indexing-tab"
 import { INDEX_AFFECTING_FIELDS, type Draft } from "@/features/admin/rag-settings/draft"
@@ -126,10 +127,7 @@ export default function RagSettingsPage() {
               </TabsContent>
 
               <TabsContent value="monitoring">
-                <ComingSoon
-                  title="Monitoring"
-                  description="Latency, token usage, and retrieval-quality dashboards for this pipeline are planned but not built yet."
-                />
+                <MonitoringTab />
               </TabsContent>
 
               <TabsContent value="evaluation">

@@ -11,7 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { type AdminUser, useAdminUsers, useRoles, useUpdateUser, useUpdateUserRole } from "@/features/admin/api"
 import { RoleAssignmentMenu } from "@/features/admin/role-assignment-menu"
 import { useAuthStore } from "@/features/auth/store"
-import { getMostSeniorRank } from "@/lib/utils"
+import { getMostSeniorRank, outranks } from "@/lib/utils"
 
 export default function AdminUsersPage() {
   const currentUser = useAuthStore((state) => state.user)
@@ -113,6 +113,7 @@ function UserRow({
 }) {
   const rankByName = new Map(platformRoles.map((r) => [r.name, r.rank]))
   const mostSeniorRank = getMostSeniorRank(user.roles, rankByName)
+  const canChangeStatus = outranks(myRank, user.platform_rank)
 
   return (
     <TableRow>
@@ -156,7 +157,10 @@ function UserRow({
           <Button
             variant="outline"
             size="sm"
-            disabled={activeMutationPending || isSelf}
+            disabled={activeMutationPending || isSelf || !canChangeStatus}
+            title={
+              !isSelf && !canChangeStatus ? "You can't manage a user at or above your own rank" : undefined
+            }
             onClick={() => onToggleActive(user.id, user.is_active)}
           >
             {user.is_active ? "Deactivate" : "Activate"}
