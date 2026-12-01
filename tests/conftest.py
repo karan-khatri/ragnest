@@ -76,6 +76,16 @@ async def _configure_test_pipeline() -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+async def _finish_background_writes() -> AsyncIterator[None]:
+    """Monitoring writes are fire-and-forget; let each test's own finish on its
+    own event loop. Without a test database they fail, which is logged only."""
+    yield
+    pending = [task for task in llm_calls_module._background_tasks if not task.done()]
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
 @pytest.fixture
 async def empty_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     """A fresh install: RBAC seeded, no model providers, no pipeline."""
@@ -94,6 +104,7 @@ async def empty_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
     monkeypatch.setattr("app.services.permissions.async_session_factory", session_factory)
     monkeypatch.setattr("app.services.refresh_tokens.async_session_factory", session_factory)
     monkeypatch.setattr("app.services.llm_calls.async_session_factory", session_factory)
+    monkeypatch.setattr("app.services.monitoring.async_session_factory", session_factory)
 
     # create_workspace()/add_member() look up seeded role ids immediately -
     # the real app does this once via _bootstrap_infra(), tests need it too.

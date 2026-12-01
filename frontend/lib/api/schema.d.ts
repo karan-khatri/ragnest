@@ -601,6 +601,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/monitoring": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Question times, token use, indexing and errors (requires platform.rag_settings.manage) */
+        get: operations["get_monitoring_api_v1_admin_monitoring_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/permissions": {
         parameters: {
             query?: never;
@@ -808,6 +825,24 @@ export interface components {
             /** Message */
             message: string;
             data?: components["schemas"]["ModelProviderResponse"] | null;
+            /** Errors */
+            errors?: string[] | {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: unknown;
+            } | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** APIResponse[MonitoringSummary] */
+        APIResponse_MonitoringSummary_: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            data?: components["schemas"]["MonitoringSummary"] | null;
             /** Errors */
             errors?: string[] | {
                 [key: string]: unknown;
@@ -1522,6 +1557,26 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** IndexingRunResponse */
+        IndexingRunResponse: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Document */
+            document: string | null;
+            /** Parser */
+            parser: string | null;
+            /** Chunk Count */
+            chunk_count: number | null;
+            /** Duration Ms */
+            duration_ms: number;
+            /** Success */
+            success: boolean;
+            /** Error Message */
+            error_message: string | null;
+        };
         /** LLMCallResponse */
         LLMCallResponse: {
             /** Id */
@@ -1631,6 +1686,70 @@ export interface components {
              */
             created_at: string;
         };
+        /** ModelUsage */
+        ModelUsage: {
+            /** Call Type */
+            call_type: string;
+            /** Provider */
+            provider: string;
+            /** Model */
+            model: string;
+            /** Calls */
+            calls: number;
+            /** Errors */
+            errors: number;
+            /** Median Ms */
+            median_ms: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+        };
+        /** MonitoringError */
+        MonitoringError: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Source */
+            source: string;
+            /** Subject */
+            subject: string | null;
+            /** Message */
+            message: string | null;
+        };
+        /** MonitoringSummary */
+        MonitoringSummary: {
+            /** Range */
+            range: string;
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /** Bucket */
+            bucket: string;
+            questions: components["schemas"]["QuestionTotals"];
+            /** Steps */
+            steps: components["schemas"]["StepTiming"][];
+            /** Timeline */
+            timeline: components["schemas"]["TimeSlot"][];
+            /** Models */
+            models: components["schemas"]["ModelUsage"][];
+            /** Recent Questions */
+            recent_questions: components["schemas"]["QuestionRunResponse"][];
+            /** Documents By Status */
+            documents_by_status: {
+                [key: string]: number;
+            };
+            /** Recent Indexing */
+            recent_indexing: components["schemas"]["IndexingRunResponse"][];
+            /** Errors */
+            errors: components["schemas"]["MonitoringError"][];
+            /** Error Count */
+            error_count: number;
+        };
         /** PermissionResponse */
         PermissionResponse: {
             /** Key */
@@ -1683,6 +1802,49 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** QuestionRunResponse */
+        QuestionRunResponse: {
+            /** Id */
+            id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Intent */
+            intent: string | null;
+            /** Llm Model */
+            llm_model: string | null;
+            /** Total Ms */
+            total_ms: number;
+            /** First Token Ms */
+            first_token_ms: number | null;
+            /** Steps */
+            steps: {
+                [key: string]: number;
+            };
+            /** Retrieved */
+            retrieved: number | null;
+            /** Cited */
+            cited: number | null;
+            /** Success */
+            success: boolean;
+            /** Error Message */
+            error_message: string | null;
+        };
+        /** QuestionTotals */
+        QuestionTotals: {
+            /** Total */
+            total: number;
+            /** Failed */
+            failed: number;
+            /** Median Ms */
+            median_ms: number | null;
+            /** P95 Ms */
+            p95_ms: number | null;
+            /** Median First Token Ms */
+            median_first_token_ms: number | null;
         };
         /**
          * RagSettingsResponse
@@ -1849,6 +2011,35 @@ export interface components {
         SendMessageRequest: {
             /** Content */
             content: string;
+        };
+        /** StepTiming */
+        StepTiming: {
+            /** Step */
+            step: string;
+            /** Count */
+            count: number;
+            /** Median Ms */
+            median_ms: number;
+            /** P95 Ms */
+            p95_ms: number;
+        };
+        /** TimeSlot */
+        TimeSlot: {
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /** Answered */
+            answered: number;
+            /** Failed */
+            failed: number;
+            /** Llm Tokens */
+            llm_tokens: number;
+            /** Embedding Tokens */
+            embedding_tokens: number;
+            /** Rerank Tokens */
+            rerank_tokens: number;
         };
         /** TokenResponse */
         TokenResponse: {
@@ -3412,6 +3603,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["APIResponse_list_LLMCallResponse__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_monitoring_api_v1_admin_monitoring_get: {
+        parameters: {
+            query?: {
+                range?: "24h" | "7d" | "30d";
+                utc_offset_minutes?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIResponse_MonitoringSummary_"];
                 };
             };
             /** @description Validation Error */

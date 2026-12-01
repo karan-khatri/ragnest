@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query
 
 from app.api.deps import get_current_user, require_platform_permission
 from app.core.exceptions import ServiceError
@@ -27,8 +29,10 @@ from app.schemas.admin import (
     UpdateUserRequest,
     UpdateUserRoleRequest,
 )
+from app.schemas.monitoring import MonitoringSummary
 from app.schemas.response import APIResponse
 from app.services.llm_calls import list_llm_calls
+from app.services.monitoring import summarise
 from app.services.permissions import (
     PLATFORM_RAG_SETTINGS_MANAGE,
     PLATFORM_ROLES_MANAGE,
@@ -434,6 +438,20 @@ async def get_llm_calls(
         data=[LLMCallResponse.model_validate(c) for c in calls],
         message="LLM calls retrieved",
     )
+
+
+@router.get(
+    "/monitoring",
+    response_model=APIResponse[MonitoringSummary],
+    summary="Question times, token use, indexing and errors (requires platform.rag_settings.manage)",
+)
+async def get_monitoring(
+    time_range: Literal["24h", "7d", "30d"] = Query("24h", alias="range"),
+    utc_offset_minutes: int = Query(0, ge=-14 * 60, le=14 * 60),
+    _: User = Depends(require_platform_permission(PLATFORM_RAG_SETTINGS_MANAGE)),
+) -> APIResponse[MonitoringSummary]:
+    summary = await summarise(time_range, utc_offset_minutes)
+    return success_response(data=MonitoringSummary(**summary), message="Monitoring summary retrieved")
 
 
 @router.get(

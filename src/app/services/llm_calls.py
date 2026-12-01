@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 
 from sqlalchemy import select
 
@@ -102,21 +102,25 @@ async def record_llm_call(
 _background_tasks: set[asyncio.Task[None]] = set()
 
 
-def _log_call_in_background(**kwargs: object) -> None:
-    """Schedules record_llm_call() without ever letting a broken log write
-    surface as a broken chat response or a failed ingestion job - logging is
-    an observability concern, not a source of truth, and it must never be
-    able to take down the actual feature it's watching."""
+def log_in_background(write: Coroutine[object, object, object], what: str) -> None:
+    """Runs a monitoring write without ever letting a broken one surface as a
+    broken chat response or a failed ingestion job - logging is an
+    observability concern, not a source of truth, and it must never be able to
+    take down the actual feature it's watching."""
 
     async def _run() -> None:
         try:
-            await record_llm_call(**kwargs)  # type: ignore[arg-type]
+            await write
         except Exception:
-            logger.exception("Failed to persist llm_calls record (call_type=%s)", kwargs.get("call_type"))
+            logger.exception("Failed to save the %s record", what)
 
     task = asyncio.create_task(_run())
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
+
+
+def _log_call_in_background(**kwargs: object) -> None:
+    log_in_background(record_llm_call(**kwargs), f"{kwargs.get('call_type')} call")  # type: ignore[arg-type]
 
 
 async def list_llm_calls(

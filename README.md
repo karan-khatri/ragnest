@@ -316,6 +316,10 @@ With **Show citations** on, passages are numbered in the prompt and the model is
 
 Admins change the LLM, embedding model and reranker at runtime in **AI Pipeline** settings; no `.env` edit or restart is needed. Changing the embedding model requires rebuilding the index for existing documents (**Rebuild Index** on the Indexing tab). Standard documents are re-chunked and re-embedded; Docling documents keep their chunks and only get new vectors. The current index stays in use until the rebuild succeeds. Until you rebuild after changing the model, chat falls back to keyword search or ranks poorly. Supporting a new API protocol means one new adapter in `src/app/services/llm/` or `src/app/services/embeddings/` plus a branch in its factory.
 
+## Monitoring
+
+**AI Pipeline → Monitoring** (needs `platform.rag_settings.manage`) shows, for the last 24 hours, 7 or 30 days: questions answered and failed, answer times and the time of each step, tokens by model, document indexing, and recent errors. It reads the app's own database, so there is nothing extra to run. Question and indexing times are recorded from the day this was deployed; embedding and reranker token counts are estimates.
+
 ## Database (Postgres + Alembic)
 
 The app uses Postgres (via `asyncpg`) with schema managed by Alembic migrations.

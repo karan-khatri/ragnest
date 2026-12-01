@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -10,6 +11,7 @@ from app.db.models import Message
 from app.services import citation_markers
 from app.services.embeddings import get_embeddings
 from app.services.llm import LLMProvider, collect_response, get_llm_provider
+from app.services.monitoring import QuestionTimer, timed_rerank
 from app.services.rag_retrieval import Intent, RetrievalContext, get_strategy
 from app.services.rag_settings import RuntimeRagConfig, get_llm_connection, get_runtime_settings
 from app.services.reranker import get_reranker
@@ -432,8 +434,42 @@ async def stream_chat_response(
     this override; the internal pipeline steps (query rewriting, context
     compression) deliberately always use the platform default, since they're
     plumbing the user never sees as "the model," not the chat experience
-    itself."""
+    itself.
+
+    Every question is recorded for the Monitoring dashboard, whether it is
+    answered or fails."""
+    timer = QuestionTimer(conversation_id=conversation_id, workspace_id=workspace_id)
+    error: str | None = "The answer was interrupted before it finished"
+    try:
+        async for item in _answer(
+            timer, workspace_id, conversation_id, query, history, llm_provider, llm_model
+        ):
+            if isinstance(item, str):
+                timer.token()
+            elif isinstance(item, ChatResult):
+                timer.retrieved = len(item.citations)
+                timer.cited = sum(1 for citation in item.citations if citation.cited)
+                error = None
+            yield item
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        timer.finish(error)
+
+
+async def _answer(
+    timer: QuestionTimer,
+    workspace_id: str,
+    conversation_id: str,
+    query: str,
+    history: list[Message],
+    llm_provider: str | None,
+    llm_model: str | None,
+) -> AsyncIterator[str | ChatResult | PipelineStage]:
     runtime = get_runtime_settings()
+    timer.llm_provider = llm_provider or runtime.llm_provider
+    timer.llm_model = llm_model or runtime.llm_model
 
     logger.info(
         "PIPELINE START workspace_id=%s conversation_id=%s query=%r history_length=%d",
@@ -448,32 +484,36 @@ async def stream_chat_response(
     )
 
     yield PipelineStage(stage="rewrite", label="Understanding your question…")
-    rewrite_result = await _classify_and_rewrite(query, history, runtime)
+    with timer.step("rewrite"):
+        rewrite_result = await _classify_and_rewrite(query, history, runtime)
+    timer.intent = rewrite_result.intent.value
     top_chunks: list[dict[str, object]] = []
 
     if rewrite_result.intent == Intent.TRANSLATION:
         logger.info("TRANSLATION intent detected - skipping retrieval entirely")
     else:
         yield PipelineStage(stage="retrieve", label="Searching your documents…")
-        logger.info("EMBEDDING request: text=%r", rewrite_result.query)
-        query_vector = await (await get_embeddings()).embed_query(rewrite_result.query)
-        logger.info("EMBEDDING result: dim=%d preview=%s", len(query_vector), query_vector[:5])
+        with timer.step("search"):
+            logger.info("EMBEDDING request: text=%r", rewrite_result.query)
+            query_vector = await (await get_embeddings()).embed_query(rewrite_result.query)
+            logger.info("EMBEDDING result: dim=%d preview=%s", len(query_vector), query_vector[:5])
 
-        strategy = get_strategy(rewrite_result.intent)
-        ctx = RetrievalContext(
-            workspace_id=workspace_id,
-            conversation_id=conversation_id,
-            query_vector=query_vector,
-            rewritten_query=rewrite_result.query,
-            entities=rewrite_result.entities,
-            runtime=runtime,
-        )
-        logger.info("RETRIEVAL STRATEGY: intent=%s", rewrite_result.intent.value)
-        candidates = await strategy.retrieve(ctx)
+            strategy = get_strategy(rewrite_result.intent)
+            ctx = RetrievalContext(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                query_vector=query_vector,
+                rewritten_query=rewrite_result.query,
+                entities=rewrite_result.entities,
+                runtime=runtime,
+            )
+            logger.info("RETRIEVAL STRATEGY: intent=%s", rewrite_result.intent.value)
+            candidates = await strategy.retrieve(ctx)
 
         yield PipelineStage(stage="rerank", label="Ranking the best matches…")
-        reranked = await (await get_reranker()).rerank(rewrite_result.query, candidates)
-        top_chunks = await strategy.postprocess(reranked, ctx)
+        with timer.step("rerank"):
+            reranked = await timed_rerank(await get_reranker(), runtime, rewrite_result.query, candidates)
+            top_chunks = await strategy.postprocess(reranked, ctx)
         logger.info(
             "TOP-K SELECTION: intent=%s keeping %d chunk(s): %s",
             rewrite_result.intent.value,
@@ -490,9 +530,10 @@ async def stream_chat_response(
     ):
         yield PipelineStage(stage="web", label="Searching the web…")
         try:
-            web_results = await web_search.search(
-                rewrite_result.query, get_settings().web_search_max_results
-            )
+            with timer.step("web"):
+                web_results = await web_search.search(
+                    rewrite_result.query, get_settings().web_search_max_results
+                )
         except WebSearchError as exc:
             logger.warning("WEB SEARCH failed (%s) - answering from the documents only", exc)
         logger.info("WEB SEARCH: %d result(s) added for query=%r", len(web_results), rewrite_result.query)
@@ -504,6 +545,7 @@ async def stream_chat_response(
     # be noise, not signal.
     if runtime.enable_context_compression and top_chunks:
         yield PipelineStage(stage="compress", label="Preparing context…")
+    context_started = time.perf_counter()
     context_chunks = await _expand_to_sections(top_chunks)
     # With citations on, every passage gets a number the answer can cite.
     numbered = runtime.enable_citations
@@ -525,6 +567,8 @@ async def stream_chat_response(
         for index, result in enumerate(web_results)
     ]
     context = await _compress_context(query, context_chunks, runtime)
+    if rewrite_result.intent != Intent.TRANSLATION:
+        timer.steps["context"] = int((time.perf_counter() - context_started) * 1000)
     if web_results:
         context = (context + "\n\n" if context else "") + format_web_context(web_results, first_web_ref)
 
@@ -560,11 +604,15 @@ async def stream_chat_response(
     answer_llm = get_llm_provider(llm_provider, llm_model, base_url=base_url, api_key=api_key)
 
     answer = ""
-    async for piece in answer_llm.stream_generate(
-        messages, temperature=runtime.llm_temperature, top_p=runtime.llm_top_p, max_tokens=runtime.llm_max_tokens
-    ):
-        answer += piece
-        yield piece
+    with timer.step("generate"):
+        async for piece in answer_llm.stream_generate(
+            messages,
+            temperature=runtime.llm_temperature,
+            top_p=runtime.llm_top_p,
+            max_tokens=runtime.llm_max_tokens,
+        ):
+            answer += piece
+            yield piece
 
     logger.info(
         "FINAL GENERATION result: %d chars (provider=%s model=%s)",
