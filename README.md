@@ -8,7 +8,7 @@ The whole stack - Postgres, LocalStack (S3/SQS), Weaviate, Ollama (local LLM + e
 
 ```bash
 git clone https://github.com/karan-khatri/ragnest.git
-cd agents-practice
+cd ragnest
 docker compose up --build
 ```
 
